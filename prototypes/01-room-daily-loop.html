@@ -1,0 +1,1119 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MeAwake Prototype 1: Isometric Room & Daily Loop</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      color: var(--foreground, #3b332b);
+    }
+
+    .wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 4px 0 8px;
+    }
+
+    /* Mobile handheld shell */
+    .phone {
+      width: 348px;
+      max-width: 100%;
+      background: #F4F7EF;
+      border: 2px solid #4A3F35;
+      border-radius: 22px;
+      box-shadow: 0 5px 0 #4A3F35;
+      overflow: hidden;
+      color: #4A3F35;
+    }
+
+    .top-bar {
+      background: #DCE8D8;
+      border-bottom: 2px solid #4A3F35;
+      padding: 9px 11px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .clocks-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .city-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #FFF9E6;
+      border: 1.5px solid #4A3F35;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      border: 1px solid #4A3F35;
+      display: inline-block;
+    }
+
+    .dot.awake {
+      background: #7FA37C;
+    }
+
+    .dot.sleep {
+      background: #7D8FB8;
+    }
+
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .streak-pill {
+      background: #F7E396;
+      border: 1.5px solid #4A3F35;
+      border-radius: 9px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .countdown-btn {
+      background: #FFF9E6;
+      border: 1.5px solid #4A3F35;
+      border-radius: 9px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 800;
+      color: #4A3F35;
+      cursor: pointer;
+      box-shadow: 0 2px 0 #4A3F35;
+      transition: transform 0.08s;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .countdown-btn:active {
+      transform: translateY(2px);
+      box-shadow: none;
+    }
+
+    .countdown-bar {
+      width: 34px;
+      height: 6px;
+      background: #DCE8D8;
+      border: 1px solid #4A3F35;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .countdown-fill {
+      height: 100%;
+      background: #E67E5A;
+      transition: width 0.25s;
+    }
+
+    /* Room Canvas Stage */
+    .stage {
+      position: relative;
+      background: #EDF3E7;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 34px 0 2px;
+      cursor: pointer;
+      user-select: none;
+      overflow: hidden;
+    }
+
+    canvas#roomCanvas {
+      width: 344px;
+      height: 276px;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      display: block;
+    }
+
+    .speech-bubble {
+      position: absolute;
+      top: 7px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #FFFDF5;
+      border: 1.5px solid #4A3F35;
+      border-radius: 10px;
+      padding: 3px 10px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #4A3F35;
+      box-shadow: 0 2px 0 rgba(74, 63, 53, 0.22);
+      max-width: 92%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+
+    .float-pop {
+      position: absolute;
+      font-size: 12px;
+      font-weight: 900;
+      color: #D97830;
+      text-shadow: 1px 1px 0 #FFF9E6, -1px -1px 0 #FFF9E6;
+      pointer-events: none;
+      animation: floatUp 1.05s ease-out forwards;
+    }
+
+    @keyframes floatUp {
+      0% {
+        opacity: 1;
+        transform: translateY(0) scale(0.95);
+      }
+
+      100% {
+        opacity: 0;
+        transform: translateY(-34px) scale(1.1);
+      }
+    }
+
+    /* Pet EXP & Quests Strip */
+    .hud-strip {
+      background: #FFF9E6;
+      border-top: 2px solid #4A3F35;
+      border-bottom: 2px solid #4A3F35;
+      padding: 8px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .exp-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pet-title {
+      font-size: 12px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .lv-badge {
+      background: #A8C3A4;
+      border: 1.5px solid #4A3F35;
+      border-radius: 6px;
+      padding: 1px 6px;
+      font-size: 10px;
+      font-weight: 900;
+    }
+
+    .quest-toggle {
+      background: #F7E396;
+      border: 1.5px solid #4A3F35;
+      border-radius: 8px;
+      padding: 2px 8px;
+      font-size: 10px;
+      font-weight: 800;
+      color: #4A3F35;
+      cursor: pointer;
+      box-shadow: 0 2px 0 #4A3F35;
+    }
+
+    .quest-toggle:active {
+      transform: translateY(2px);
+      box-shadow: none;
+    }
+
+    .exp-bar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .exp-track {
+      flex: 1;
+      height: 11px;
+      background: #E8EEDB;
+      border: 1.5px solid #4A3F35;
+      border-radius: 6px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .exp-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #8BB985, #F4C95D);
+      transition: width 0.35s cubic-bezier(.22, 1, .36, 1);
+    }
+
+    .exp-text {
+      font-size: 10px;
+      font-weight: 800;
+      min-width: 74px;
+      text-align: right;
+    }
+
+    .bowl-status {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #6B5D4F;
+    }
+
+    .bowl-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    /* Quests Drawer */
+    .quests-panel {
+      display: none;
+      background: #F9FBF4;
+      border-bottom: 2px solid #4A3F35;
+      padding: 8px 11px;
+      font-size: 11px;
+    }
+
+    .quests-panel.open {
+      display: block;
+    }
+
+    .quest-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 0;
+      border-bottom: 1px dashed #C7D4BF;
+    }
+
+    .quest-item:last-child {
+      border-bottom: none;
+    }
+
+    .quest-tag {
+      font-size: 10px;
+      font-weight: 800;
+      background: #DCE8D8;
+      border: 1px solid #4A3F35;
+      border-radius: 5px;
+      padding: 1px 5px;
+    }
+
+    .quest-done {
+      background: #F7E396;
+    }
+
+    /* Action Dock */
+    .dock {
+      padding: 9px 10px 10px;
+      background: #DCE8D8;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .act-btn {
+      background: #FFFDF5;
+      border: 1.5px solid #4A3F35;
+      border-radius: 11px;
+      padding: 6px 3px;
+      cursor: pointer;
+      box-shadow: 0 2px 0 #4A3F35;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      color: #4A3F35;
+      font-weight: 800;
+      font-size: 10px;
+      transition: transform 0.08s, background 0.15s;
+    }
+
+    .act-btn:hover {
+      background: #FFF5D6;
+    }
+
+    .act-btn:active {
+      transform: translateY(2px);
+      box-shadow: none;
+    }
+
+    .act-ico {
+      font-size: 15px;
+      line-height: 1.1;
+    }
+
+    .act-xp {
+      font-size: 9px;
+      color: #7FA37C;
+      font-weight: 900;
+    }
+
+    /* Side Simulator Panel */
+    .sim-panel {
+      width: 310px;
+      max-width: 100%;
+      background: var(--card, #ffffff);
+      border: 1px solid var(--border, #d8dfd2);
+      border-radius: var(--radius, 14px);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      font-size: 12px;
+    }
+
+    .sim-title {
+      font-size: 13px;
+      font-weight: 800;
+      margin: 0;
+    }
+
+    .sim-sub {
+      margin: 0;
+      font-size: 11.5px;
+      color: var(--muted-foreground, #667066);
+      line-height: 1.45;
+    }
+
+    .sim-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sim-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted-foreground, #667066);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .sim-btn {
+      border: 1px solid var(--border, #c5d1be);
+      background: var(--secondary, #f3f6ef);
+      color: var(--foreground, #3b332b);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .sim-btn.active {
+      background: #A8C3A4;
+      border-color: #4A3F35;
+      color: #2c241d;
+    }
+
+    .log-box {
+      background: var(--secondary, #f7f9f4);
+      border: 1px solid var(--border, #dde5d8);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      max-height: 112px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <!-- Interactive Mobile Mockup -->
+    <div class="phone">
+      <div class="top-bar">
+        <div class="clocks-row">
+          <span class="city-pill"><span class="dot" id="mtlDot"></span>MTL <span id="mtlTime">08:20</span></span>
+          <span class="city-pill"><span class="dot" id="homeDot"></span>HOME <span id="homeTime">20:20</span></span>
+        </div>
+        <div class="meta-row">
+          <span class="streak-pill">🔥 <span id="streakNum">14</span>d · ★ <span id="starsNum">85</span></span>
+          <button class="countdown-btn" id="countdownBtn" title="Tap to see duck react to countdown">
+            <span>✈️ <span id="daysLeftText">142d</span></span>
+            <span class="countdown-bar"><span class="countdown-fill" id="countdownFill" style="width:21%"></span></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="stage" id="stageArea" title="Tap the duck to pet!">
+        <canvas id="roomCanvas" width="172" height="140"></canvas>
+        <div class="speech-bubble" id="speechBubble">"Good morning from Montreal! Made toast 🍞"</div>
+      </div>
+
+      <div class="hud-strip">
+        <div class="exp-top">
+          <div class="pet-title">
+            <span>🐥 Mochi</span>
+            <span class="lv-badge" id="lvBadge">Lv. 6 · Young</span>
+          </div>
+          <button class="quest-toggle" id="questToggle">Quests (<span id="questCount">1/3</span>)</button>
+        </div>
+        <div class="exp-bar-wrap">
+          <div class="exp-track">
+            <div class="exp-fill" id="expFill" style="width: 58%"></div>
+          </div>
+          <div class="exp-text" id="expText">90 / 155 EXP</div>
+        </div>
+        <div class="bowl-status">
+          <span class="bowl-pill" id="youBowl">You: ⭕ Waiting</span>
+          <span class="bowl-pill" id="partnerBowl">Partner: 🌾 Fed</span>
+        </div>
+      </div>
+
+      <div class="quests-panel" id="questsPanel">
+        <div class="quest-item">
+          <span>🥣 Full Bowl (Both feed today)</span>
+          <span class="quest-tag" id="qBowl">1/2 · +40 EXP</span>
+        </div>
+        <div class="quest-item">
+          <span>📸 Drop a photo snapshot</span>
+          <span class="quest-tag" id="qPhoto">0/1 · +30 EXP</span>
+        </div>
+        <div class="quest-item">
+          <span>💛 Pet Mochi 3 times</span>
+          <span class="quest-tag" id="qPet">0/3 · +10 EXP</span>
+        </div>
+      </div>
+
+      <div class="dock">
+        <button class="act-btn" data-act="checkin">
+          <span class="act-ico">☀️</span>
+          <span>Check-in</span>
+          <span class="act-xp">+20 EXP</span>
+        </button>
+        <button class="act-btn" data-act="photo">
+          <span class="act-ico">📸</span>
+          <span>Photo</span>
+          <span class="act-xp">+30 EXP</span>
+        </button>
+        <button class="act-btn" data-act="prompt">
+          <span class="act-ico">💌</span>
+          <span>Prompt</span>
+          <span class="act-xp">+25 EXP</span>
+        </button>
+        <button class="act-btn" data-act="moment">
+          <span class="act-ico">🎬</span>
+          <span>Moment</span>
+          <span class="act-xp">+50 EXP</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Interactive Controls to Test Scenarios -->
+    <div class="sim-panel">
+      <h3 class="sim-title">Prototype 1: Home Room & Daily Loop</h3>
+      <p class="sim-sub">Tap <strong>Mochi</strong> on the rug to pet, tap the <strong>bottom buttons</strong> to feed
+        and fill the EXP bar, or tap the <strong>airplane countdown</strong> to see Mochi react.</p>
+
+      <div class="sim-group">
+        <div class="sim-label">Time of Day (Dual Windows)</div>
+        <div class="btn-row">
+          <button class="sim-btn active" data-sky="mtl-morn">MTL Morning / Home Night</button>
+          <button class="sim-btn" data-sky="mtl-night">MTL Snow Night / Home Sun</button>
+          <button class="sim-btn" data-sky="golden">Golden Sunset</button>
+        </div>
+      </div>
+
+      <div class="sim-group">
+        <div class="sim-label">Countdown Phase (Props & Reactions)</div>
+        <div class="btn-row">
+          <button class="sim-btn active" data-days="142">142d (Cozy)</button>
+          <button class="sim-btn" data-days="90">90d (Halfway)</button>
+          <button class="sim-btn" data-days="10">10d (Suitcase!)</button>
+          <button class="sim-btn" data-days="0">0d (Reunion!)</button>
+        </div>
+      </div>
+
+      <div class="sim-group">
+        <div class="sim-label">Activity Feed Log</div>
+        <div class="log-box" id="logBox">
+          <div>• Partner left a morning note & filled half the bowl.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('roomCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    const state = {
+      level: 6,
+      exp: 90,
+      stars: 85,
+      streak: 14,
+      youFed: false,
+      partnerFed: true,
+      daysLeft: 142,
+      skyMode: 'mtl-morn',
+      petCount: 0,
+      photoDone: false,
+      bowlQuestDone: false,
+      petQuestDone: false,
+      duckX: 86,
+      duckY: 94,
+      duckTargetX: 86,
+      duckTargetY: 94,
+      duckDir: 1,
+      duckMood: 'idle', // idle, happy, eating
+      moodTimer: 0,
+      tick: 0,
+      hearts: [],
+      snow: Array.from({ length: 14 }, (_, i) => ({ x: (i * 7) % 24, y: (i * 5) % 24 })),
+      confetti: []
+    };
+
+    function xpForLevel(lv) { return 80 + (lv - 1) * 15; }
+    function stageName(lv) {
+      if (lv < 5) return 'Duckling';
+      if (lv < 15) return 'Young';
+      if (lv < 30) return 'Teen';
+      return 'Adult';
+    }
+
+    function addLog(msg) {
+      const box = document.getElementById('logBox');
+      const d = document.createElement('div');
+      d.textContent = '• ' + msg;
+      box.prepend(d);
+    }
+
+    function setBubble(text) {
+      document.getElementById('speechBubble').textContent = text;
+    }
+
+    function spawnFloat(text, xPct = 52, yPct = 52) {
+      const el = document.createElement('div');
+      el.className = 'float-pop';
+      el.textContent = text;
+      el.style.left = xPct + '%';
+      el.style.top = yPct + '%';
+      document.getElementById('stageArea').appendChild(el);
+      setTimeout(() => el.remove(), 1050);
+    }
+
+    function grantExp(amount, stars = 5, reason = '') {
+      state.exp += amount;
+      state.stars += stars;
+      spawnFloat('+' + amount + ' EXP', 48 + Math.random() * 14, 46);
+      let need = xpForLevel(state.level);
+      while (state.exp >= need) {
+        state.exp -= need;
+        state.level += 1;
+        state.stars += 15;
+        need = xpForLevel(state.level);
+        addLog('LEVEL UP! Mochi reached Lv. ' + state.level + ' (+15★)');
+        setBubble('✨ LEVEL UP! Mochi is now Lv. ' + state.level + '! ✨');
+        spawnConfetti(20);
+      }
+      updateHUD();
+    }
+
+    function spawnConfetti(n) {
+      const colors = ['#F4C95D', '#A8C3A4', '#F2994A', '#E67E5A', '#FFF9E6'];
+      for (let i = 0; i < n; i++) {
+        state.confetti.push({
+          x: 86 + (Math.random() - 0.5) * 60,
+          y: 64 + (Math.random() - 0.5) * 20,
+          vx: (Math.random() - 0.5) * 1.4,
+          vy: -Math.random() * 1.6 - 0.4,
+          c: colors[i % colors.length],
+          life: 55 + Math.random() * 25
+        });
+      }
+    }
+
+    function updateHUD() {
+      const need = xpForLevel(state.level);
+      document.getElementById('lvBadge').textContent = `Lv. ${state.level} · ${stageName(state.level)}`;
+      document.getElementById('expFill').style.width = Math.min(100, Math.round((state.exp / need) * 100)) + '%';
+      document.getElementById('expText').textContent = `${state.exp} / ${need} EXP`;
+      document.getElementById('starsNum').textContent = state.stars;
+      document.getElementById('streakNum').textContent = state.streak;
+
+      document.getElementById('youBowl').textContent = state.youFed ? 'You: 🌾 Fed!' : 'You: ⭕ Waiting';
+      document.getElementById('partnerBowl').textContent = state.partnerFed ? 'Partner: 🌾 Fed!' : 'Partner: ⭕ Waiting';
+
+      let doneCount = 0;
+      const qBowl = document.getElementById('qBowl');
+      if (state.bowlQuestDone) { qBowl.textContent = 'Done ✓'; qBowl.classList.add('quest-done'); doneCount++; }
+      else { qBowl.textContent = (state.youFed && state.partnerFed ? 2 : 1) + '/2 · +40 EXP'; }
+
+      const qPhoto = document.getElementById('qPhoto');
+      if (state.photoDone) { qPhoto.textContent = 'Done ✓'; qPhoto.classList.add('quest-done'); doneCount++; }
+
+      const qPet = document.getElementById('qPet');
+      if (state.petQuestDone) { qPet.textContent = 'Done ✓'; qPet.classList.add('quest-done'); doneCount++; }
+      else { qPet.textContent = `${Math.min(3, state.petCount)}/3 · +10 EXP`; }
+
+      document.getElementById('questCount').textContent = `${doneCount}/3`;
+
+      const pct = Math.max(0, Math.min(100, Math.round(((180 - state.daysLeft) / 180) * 100)));
+      document.getElementById('daysLeftText').textContent = state.daysLeft === 0 ? 'REUNITED!' : `${state.daysLeft}d`;
+      document.getElementById('countdownFill').style.width = pct + '%';
+
+      const mtlDot = document.getElementById('mtlDot');
+      const homeDot = document.getElementById('homeDot');
+      if (state.skyMode === 'mtl-morn') {
+        document.getElementById('mtlTime').textContent = '08:20';
+        document.getElementById('homeTime').textContent = '20:20';
+        mtlDot.className = 'dot awake';
+        homeDot.className = 'dot sleep';
+      } else if (state.skyMode === 'mtl-night') {
+        document.getElementById('mtlTime').textContent = '22:15';
+        document.getElementById('homeTime').textContent = '10:15';
+        mtlDot.className = 'dot sleep';
+        homeDot.className = 'dot awake';
+      } else {
+        document.getElementById('mtlTime').textContent = '17:45';
+        document.getElementById('homeTime').textContent = '05:45';
+        mtlDot.className = 'dot awake';
+        homeDot.className = 'dot awake';
+      }
+    }
+
+    function checkFullBowl() {
+      if (!state.youFed) {
+        state.youFed = true;
+        state.streak += 1;
+        if (!state.bowlQuestDone && state.partnerFed) {
+          state.bowlQuestDone = true;
+          setTimeout(() => {
+            grantExp(40, 10);
+            addLog('Quest Complete: Full Bowl (+40 EXP, +10★)! Streak -> ' + state.streak + 'd');
+          }, 420);
+        }
+      }
+    }
+
+    document.querySelectorAll('.act-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.act;
+        state.duckMood = 'eating';
+        state.moodTimer = 70;
+        state.duckTargetX = 62;
+        state.duckTargetY = 104;
+        checkFullBowl();
+
+        if (act === 'checkin') {
+          grantExp(20, 5);
+          setBubble('Mochi munches your morning kibble! 🌾');
+          addLog('Sent Quick Check-in (+20 EXP)');
+        } else if (act === 'photo') {
+          grantExp(30, 8);
+          setBubble('Saved photo to Memories! Mochi loves the treat 📸');
+          addLog('Shared a Photo Drop (+30 EXP)');
+          if (!state.photoDone) {
+            state.photoDone = true;
+            setTimeout(() => {
+              grantExp(30, 10);
+              addLog('Quest Complete: Snapshot of Your Day (+30 EXP)');
+            }, 480);
+          }
+        } else if (act === 'prompt') {
+          grantExp(25, 8);
+          setBubble('Answered Daily Prompt! Partner reply unlocked 💌');
+          addLog('Answered Daily Prompt (+25 EXP)');
+        } else if (act === 'moment') {
+          grantExp(50, 15);
+          setBubble('Movie night feast!! Mochi does a happy waddle 🎬');
+          addLog('Logged Shared Moment (+50 EXP, +15★)');
+          spawnConfetti(14);
+        }
+        updateHUD();
+      });
+    });
+
+    document.getElementById('stageArea').addEventListener('click', () => {
+      state.duckMood = 'happy';
+      state.moodTimer = 45;
+      state.hearts.push({ x: state.duckX, y: state.duckY - 14, life: 36 });
+      state.petCount += 1;
+      const quacks = ['Quack! 💛', '*happy waddle*', 'Missed you both!', '*cozy chirp*'];
+      setBubble(quacks[state.petCount % quacks.length]);
+      if (state.petCount >= 3 && !state.petQuestDone) {
+        state.petQuestDone = true;
+        grantExp(10, 5);
+        addLog('Quest Complete: Pet Mochi 3 times (+10 EXP)');
+      }
+      updateHUD();
+    });
+
+    document.getElementById('countdownBtn').addEventListener('click', () => {
+      state.duckMood = 'happy';
+      state.moodTimer = 60;
+      if (state.daysLeft === 0) {
+        setBubble('🎉 HOME AT LAST!! Let’s open our 6-Month Keepsake!');
+        spawnConfetti(28);
+      } else if (state.daysLeft <= 14) {
+        setBubble(`🧳 Only ${state.daysLeft} days left! Mochi packed the tiny suitcase!`);
+      } else if (state.daysLeft <= 95) {
+        setBubble(`🍁 Halfway there (${state.daysLeft}d)! Look at our Montreal souvenirs!`);
+      } else {
+        setBubble(`✈️ ${state.daysLeft} days until reunion. One cozy day at a time!`);
+      }
+    });
+
+    document.getElementById('questToggle').addEventListener('click', () => {
+      document.getElementById('questsPanel').classList.toggle('open');
+    });
+
+    document.querySelectorAll('[data-sky]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-sky]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.skyMode = btn.dataset.sky;
+        updateHUD();
+      });
+    });
+
+    document.querySelectorAll('[data-days]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-days]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.daysLeft = parseInt(btn.dataset.days, 10);
+        if (state.daysLeft === 0) spawnConfetti(26);
+        if (state.daysLeft <= 14 && state.daysLeft > 0) setBubble('🧳 Suitcase appeared on the floor! Almost home!');
+        if (state.daysLeft === 90) setBubble('🍁 Halfway mark! Golden maple leaf unlocked on the shelf!');
+        if (state.daysLeft === 142) setBubble('"Good morning from Montreal! Made toast 🍞"');
+        updateHUD();
+      });
+    });
+
+    /* Pixel helpers */
+    function px(x, y, w, h, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    }
+
+    function poly(pts, fill, stroke) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+
+    function drawRoom() {
+      // Soft backdrop
+      px(0, 0, 172, 140, '#EDF3E7');
+
+      // Isometric corner coordinates:
+      // Top corner: (86, 18), Left corner: (22, 50), Right corner: (150, 50), Bottom corner: (86, 130)
+      // Floor diamond: top (86, 66), left (22, 98), bottom (86, 130), right (150, 98)
+
+      // Drop shadow under diorama
+      poly([[24, 104], [86, 135], [148, 104], [86, 74]], '#D5E0CD');
+
+      // Thick isometric base slab (Unpacking style)
+      poly([[22, 98], [86, 130], [86, 136], [22, 104]], '#9E784F', '#4A3F35');
+      poly([[86, 130], [150, 98], [150, 104], [86, 136]], '#7E5E3D', '#4A3F35');
+
+      // Left Wall (Montreal side)
+      poly([[22, 50], [86, 18], [86, 66], [22, 98]], '#B9D2B5', '#4A3F35');
+      // Left wall lower wainscoting
+      poly([[22, 82], [86, 50], [86, 66], [22, 98]], '#A3BF9E', '#4A3F35');
+
+      // Right Wall (Home side)
+      poly([[86, 18], [150, 50], [150, 98], [86, 66]], '#CBE0C7', '#4A3F35');
+      // Right wall lower wainscoting
+      poly([[86, 50], [150, 82], [150, 98], [86, 66]], '#B2CCA9', '#4A3F35');
+
+      // Top wall rim thickness
+      poly([[22, 50], [86, 18], [86, 14], [18, 48]], '#DCE8D8', '#4A3F35');
+      poly([[86, 18], [150, 50], [154, 48], [86, 14]], '#E6EFE2', '#4A3F35');
+
+      // Warm Birch Wood Floor
+      poly([[86, 66], [150, 98], [86, 130], [22, 98]], '#E4C598', '#4A3F35');
+      // Subtle wood plank lines
+      ctx.strokeStyle = '#CFA976';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 6; i++) {
+        const t = i / 6;
+        ctx.beginPath();
+        ctx.moveTo(86 - 64 * t, 66 + 32 * t);
+        ctx.lineTo(150 - 64 * t, 98 + 32 * t);
+        ctx.stroke();
+      }
+
+      // Sky colors per window
+      let mtlSky = '#BEE5FF', mtlAccent = '#FFF7C2', mtlSnow = false, mtlStars = false;
+      let homeSky = '#3D4E75', homeAccent = '#FFF3B0', homeSunbeam = false;
+
+      if (state.skyMode === 'mtl-morn') {
+        mtlSky = '#BDE4FF'; mtlAccent = '#FFF6BD'; mtlSnow = true;
+        homeSky = '#3E4F76'; homeAccent = '#FFF2A6'; homeSunbeam = false;
+      } else if (state.skyMode === 'mtl-night') {
+        mtlSky = '#36466B'; mtlAccent = '#FFF2A6'; mtlSnow = true; mtlStars = true;
+        homeSky = '#CBEBFF'; homeAccent = '#FFF7C2'; homeSunbeam = true;
+      } else {
+        mtlSky = '#F4AE82'; mtlAccent = '#FFE7A3'; mtlSnow = false;
+        homeSky = '#E7A69C'; homeAccent = '#FFE7A3'; homeSunbeam = true;
+      }
+
+      // LEFT WINDOW (Montreal)
+      const lw = [[36, 52], [60, 40], [60, 64], [36, 76]];
+      poly(lw, mtlSky, '#4A3F35');
+      if (mtlStars) {
+        px(42, 54, 1, 1, '#FFF9E6');
+        px(52, 48, 1, 1, '#FFF9E6');
+        px(54, 56, 1, 1, '#FFF9E6');
+        px(44, 62, 2, 2, '#FFF2A6');
+      } else {
+        px(45, 52, 5, 5, mtlAccent);
+      }
+      if (mtlSnow) {
+        state.snow.forEach(s => {
+          const sx = 38 + (s.x % 20);
+          const sy = 44 + ((s.y + Math.floor(state.tick / 6)) % 22);
+          if (sy > 52 - (sx - 36) * 0.5 && sy < 74 - (sx - 36) * 0.5) {
+            px(sx, sy, 1, 1, '#FFFFFF');
+          }
+        });
+      }
+      // Window mullions & sill
+      ctx.strokeStyle = '#4A3F35';
+      ctx.beginPath(); ctx.moveTo(48, 46); ctx.lineTo(48, 70); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(36, 64); ctx.lineTo(60, 52); ctx.stroke();
+      poly([[34, 76], [62, 62], [62, 65], [34, 79]], '#F2DFC4', '#4A3F35');
+
+      // RIGHT WINDOW (Home)
+      const rw = [[112, 40], [136, 52], [136, 76], [112, 64]];
+      poly(rw, homeSky, '#4A3F35');
+      if (!homeSunbeam && state.skyMode === 'mtl-morn') {
+        px(118, 49, 2, 2, '#FFF2A6');
+        px(129, 55, 1, 1, '#FFF9E6');
+        px(123, 60, 1, 1, '#FFF9E6');
+      } else {
+        px(121, 50, 5, 5, homeAccent);
+      }
+      ctx.strokeStyle = '#4A3F35';
+      ctx.beginPath(); ctx.moveTo(124, 46); ctx.lineTo(124, 70); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(112, 52); ctx.lineTo(136, 64); ctx.stroke();
+      poly([[110, 62], [138, 76], [138, 79], [110, 65]], '#F2DFC4', '#4A3F35');
+
+      // Soft morning sunbeam on wooden floor
+      if (state.skyMode === 'mtl-morn') {
+        poly([[40, 86], [64, 74], [88, 88], [64, 100]], 'rgba(255,249,214,0.45)');
+      } else if (homeSunbeam) {
+        poly([[108, 74], [132, 86], [108, 100], [84, 88]], 'rgba(255,249,214,0.45)');
+      }
+
+      // Wall Shelf (Left wall near corner) with Montreal souvenirs
+      poly([[65, 43], [81, 35], [83, 37], [67, 45]], '#D9B382', '#4A3F35');
+      // Tiny snow globe
+      px(68, 35, 5, 5, '#DDF4FF');
+      px(69, 36, 3, 2, '#FFFFFF');
+      px(68, 40, 5, 2, '#8E6740');
+      // Tiny maple leaf (unlocked if daysLeft <= 90)
+      if (state.daysLeft <= 90) {
+        px(76, 31, 4, 4, '#E67E5A');
+        px(77, 30, 2, 1, '#F4C95D');
+      } else {
+        // Mini potted succulent
+        px(76, 34, 4, 3, '#E67E5A');
+        px(76, 31, 4, 3, '#678964');
+      }
+
+      // Countdown Wall Calendar (Right wall near corner)
+      poly([[92, 34], [104, 40], [104, 52], [92, 46]], '#FFF9E6', '#4A3F35');
+      poly([[92, 34], [104, 40], [104, 43], [92, 37]], state.daysLeft <= 14 ? '#E67E5A' : '#7FA37C', '#4A3F35');
+      px(96, 43, 4, 3, '#4A3F35');
+
+      // Cozy Butter-Yellow Isometric Oval Rug
+      poly([[86, 82], [114, 96], [86, 110], [58, 96]], '#F7E396', '#D4B45A');
+      poly([[86, 85], [108, 96], [86, 107], [64, 96]], '#FFF6D1');
+
+      // Woven Straw Nest / Cozy Bed in Back Corner
+      poly([[86, 69], [98, 75], [86, 81], [74, 75]], '#E6C27A', '#4A3F35');
+      poly([[86, 71], [94, 75], [86, 79], [78, 75]], '#FFF5D6');
+
+      // Potted Monstera Plant (Right corner)
+      px(131, 84, 9, 7, '#E67E5A');
+      ctx.strokeStyle = '#4A3F35'; ctx.strokeRect(131, 84, 9, 7);
+      px(130, 82, 11, 2, '#D06947');
+      px(132, 76, 4, 6, '#7FA37C');
+      px(136, 74, 5, 6, '#678964');
+      px(129, 78, 4, 4, '#8BB985');
+
+      // Suitcase Prop (Appears at <= 14 days left!)
+      if (state.daysLeft <= 14) {
+        px(110, 86, 13, 9, '#E67E5A');
+        ctx.strokeStyle = '#4A3F35'; ctx.strokeRect(110, 86, 13, 9);
+        px(114, 83, 5, 3, '#B88B58');
+        px(113, 88, 2, 5, '#F7E396');
+        px(118, 88, 2, 5, '#F7E396');
+      }
+
+      // Split Food Bowl (Front left of rug)
+      const bx = 48, by = 99;
+      px(bx, by, 14, 6, '#B88B58');
+      ctx.strokeStyle = '#4A3F35'; ctx.strokeRect(bx, by, 14, 6);
+      px(bx + 7, by, 1, 6, '#4A3F35'); // divider
+      // Left half (You)
+      if (state.youFed) {
+        px(bx + 1, by - 2, 5, 3, '#F4C95D');
+        px(bx + 2, by - 3, 3, 1, '#F2994A');
+      } else {
+        px(bx + 1, by + 1, 5, 2, '#6E5236');
+      }
+      // Right half (Partner)
+      if (state.partnerFed) {
+        px(bx + 8, by - 2, 5, 3, '#F4C95D');
+        px(bx + 9, by - 3, 3, 1, '#E67E5A');
+      } else {
+        px(bx + 8, by + 1, 5, 2, '#6E5236');
+      }
+
+      // Draw Cute Pixel Duck!
+      drawDuck(Math.round(state.duckX), Math.round(state.duckY));
+
+      // Hearts
+      state.hearts.forEach(h => {
+        const hy = Math.round(h.y - (36 - h.life) * 0.45);
+        px(h.x - 2, hy, 2, 2, '#E67E5A');
+        px(h.x + 1, hy, 2, 2, '#E67E5A');
+        px(h.x - 1, hy + 2, 3, 1, '#E67E5A');
+        px(h.x, hy + 3, 1, 1, '#E67E5A');
+      });
+
+      // Confetti
+      state.confetti.forEach(c => {
+        px(c.x, c.y, 2, 2, c.c);
+      });
+    }
+
+    function drawDuck(cx, cy) {
+      const bob = state.duckMood === 'happy'
+        ? -Math.abs(Math.sin(state.tick * 0.35) * 4)
+        : Math.sin(state.tick * 0.14) * 1.2;
+      const y = Math.round(cy + bob);
+
+      // Soft shadow on rug
+      px(cx - 6, cy + 5, 13, 3, 'rgba(74,63,53,0.2)');
+
+      // Webbed feet
+      const step = Math.floor(state.tick / 10) % 2;
+      px(cx - 4, cy + 4 + (state.duckMood === 'idle' ? 0 : step), 3, 2, '#F2994A');
+      px(cx + 2, cy + 4 + (state.duckMood === 'idle' ? 0 : 1 - step), 3, 2, '#F2994A');
+
+      // Plump body (butter yellow + warm cream highlight)
+      px(cx - 7, y - 4, 14, 9, '#4A3F35'); // outline
+      px(cx - 6, y - 3, 12, 7, '#F7E396'); // body fill
+      px(cx - 5, y - 3, 7, 3, '#FFF6CF');  // sunlight highlight
+      // Tail tuft
+      px(cx - 8 * state.duckDir, y - 3, 2, 3, '#F4C95D');
+
+      // Head
+      px(cx - 5, y - 12, 11, 9, '#4A3F35'); // outline
+      px(cx - 4, y - 11, 9, 7, '#F7E396');
+      px(cx - 3, y - 11, 6, 3, '#FFF6CF');
+
+      // Cute sprout accessory (Young stage!)
+      px(cx, y - 14, 1, 3, '#678964');
+      px(cx - 2, y - 15, 2, 2, '#7FA37C');
+      px(cx + 1, y - 15, 2, 2, '#A8C3A4');
+
+      // Eyes + rosy cheeks
+      const eyeX = state.duckDir > 0 ? cx + 1 : cx - 3;
+      if (state.duckMood === 'happy') {
+        px(eyeX, y - 9, 2, 1, '#4A3F35'); // happy ^_^ eye
+      } else {
+        px(eyeX, y - 9, 2, 2, '#4A3F35');
+        px(eyeX, y - 9, 1, 1, '#FFFFFF');
+      }
+      px(eyeX - 1 * state.duckDir, y - 7, 2, 1, '#F2A794'); // blush
+
+      // Beak
+      const beakX = state.duckDir > 0 ? cx + 5 : cx - 8;
+      px(beakX, y - 8, 4, 3, '#F2994A');
+      px(beakX + (state.duckDir > 0 ? 1 : 0), y - 7, 2, 1, '#D97830');
+
+      // Wing (flaps when happy/eating)
+      const flap = (state.duckMood === 'happy' || state.duckMood === 'eating') && (Math.floor(state.tick / 5) % 2 === 0);
+      px(cx - 2, flap ? y - 4 : y - 1, 5, 3, '#F4C95D');
+    }
+
+    function loop() {
+      state.tick++;
+
+      // Gentle duck wandering on rug
+      if (state.moodTimer > 0) {
+        state.moodTimer--;
+        if (state.moodTimer === 0) state.duckMood = 'idle';
+      } else if (state.tick % 120 === 0) {
+        state.duckTargetX = 72 + Math.random() * 28;
+        state.duckTargetY = 90 + Math.random() * 12;
+      }
+
+      const dx = state.duckTargetX - state.duckX;
+      const dy = state.duckTargetY - state.duckY;
+      if (Math.abs(dx) > 0.6) {
+        state.duckX += Math.sign(dx) * 0.35;
+        state.duckDir = dx > 0 ? 1 : -1;
+      }
+      if (Math.abs(dy) > 0.6) {
+        state.duckY += Math.sign(dy) * 0.25;
+      }
+
+      state.hearts = state.hearts.filter(h => --h.life > 0);
+      state.confetti.forEach(c => { c.x += c.vx; c.y += c.vy; c.vy += 0.05; c.life--; });
+      state.confetti = state.confetti.filter(c => c.life > 0);
+
+      drawRoom();
+      requestAnimationFrame(loop);
+    }
+
+    updateHUD();
+    loop();
+  </script>
+</body>
+
+</html>

@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MeAwake Prototype 3: Memories Scrapbook & Shop</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #3b332b);
+  }
+
+  .wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 4px 0 8px;
+  }
+
+  .phone {
+    width: 348px;
+    max-width: 100%;
+    background: #F4F7EF;
+    border: 2px solid #4A3F35;
+    border-radius: 22px;
+    box-shadow: 0 5px 0 #4A3F35;
+    overflow: hidden;
+    color: #4A3F35;
+  }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: #DCE8D8;
+    border-bottom: 2px solid #4A3F35;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    padding: 10px 8px;
+    font-size: 12px;
+    font-weight: 800;
+    color: #5d5247;
+    cursor: pointer;
+    border-right: 1px solid #4A3F35;
+  }
+  .tab-btn:last-child { border-right: none; }
+  .tab-btn.active {
+    background: #FFF9E6;
+    color: #4A3F35;
+  }
+
+  .pane {
+    display: none;
+    padding: 11px;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pane.active { display: flex; }
+
+  /* Mutual-Reveal Prompt Card */
+  .card {
+    background: #FFFDF5;
+    border: 1.5px solid #4A3F35;
+    border-radius: 13px;
+    padding: 10px;
+    box-shadow: 0 2px 0 rgba(74,63,53,0.18);
+  }
+  .card-tag {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: #F7E396;
+    border: 1px solid #4A3F35;
+    border-radius: 6px;
+    padding: 1px 6px;
+    margin-bottom: 5px;
+  }
+  .card-tag.sage { background: #DCE8D8; }
+  .prompt-q {
+    font-size: 12.5px;
+    font-weight: 800;
+    margin: 0 0 8px;
+  }
+
+  .answer-box {
+    background: #F4F7EF;
+    border: 1px dashed #8FA88B;
+    border-radius: 9px;
+    padding: 7px 9px;
+    font-size: 11.5px;
+    margin-bottom: 8px;
+    position: relative;
+  }
+  .blurred {
+    filter: blur(5px);
+    user-select: none;
+  }
+  .lock-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: #4A3F35;
+    background: rgba(244,247,239,0.55);
+    border-radius: 8px;
+  }
+
+  .reply-row {
+    display: flex;
+    gap: 6px;
+  }
+  .reply-input {
+    flex: 1;
+    border: 1.5px solid #4A3F35;
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 11.5px;
+    background: #FFFFFF;
+    color: #4A3F35;
+  }
+  .btn-primary {
+    background: #A8C3A4;
+    border: 1.5px solid #4A3F35;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #4A3F35;
+    cursor: pointer;
+    box-shadow: 0 2px 0 #4A3F35;
+    white-space: nowrap;
+  }
+  .btn-primary:active { transform: translateY(2px); box-shadow: none; }
+
+  /* Photo Polaroid */
+  .photo-mock {
+    background: linear-gradient(135deg, #CBE8FF 0%, #FFF3C4 52%, #E4C598 100%);
+    border: 1.5px solid #4A3F35;
+    border-radius: 9px;
+    height: 78px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .photo-caption { font-size: 11.5px; margin: 0; line-height: 1.4; }
+  .meta-sm { font-size: 10px; color: #75685C; font-weight: 700; margin-top: 3px; }
+
+  /* Shop Tab */
+  .wallet {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #FFF9E6;
+    border: 1.5px solid #4A3F35;
+    border-radius: 11px;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 800;
+  }
+  .shop-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .item-card {
+    background: #FFFDF5;
+    border: 1.5px solid #4A3F35;
+    border-radius: 12px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    text-align: center;
+  }
+  .item-ico { font-size: 22px; }
+  .item-name { font-size: 11px; font-weight: 800; }
+  .item-slot { font-size: 9.5px; color: #75685C; font-weight: 700; }
+  .item-btn {
+    width: 100%;
+    margin-top: 3px;
+    background: #F7E396;
+    border: 1.5px solid #4A3F35;
+    border-radius: 7px;
+    padding: 4px 6px;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: #4A3F35;
+    cursor: pointer;
+    box-shadow: 0 2px 0 #4A3F35;
+  }
+  .item-btn:active { transform: translateY(2px); box-shadow: none; }
+  .item-btn.equipped { background: #A8C3A4; }
+  .item-btn.owned { background: #DCE8D8; }
+
+  .equipped-bar {
+    background: #DCE8D8;
+    border: 1.5px solid #4A3F35;
+    border-radius: 10px;
+    padding: 7px 9px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  /* Side guide */
+  .side-info {
+    width: 310px;
+    max-width: 100%;
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #d8dfd2);
+    border-radius: var(--radius, 14px);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .side-info h3 { margin: 0; font-size: 13px; font-weight: 800; }
+  .side-info p { margin: 0; font-size: 11.5px; color: var(--muted-foreground, #667066); line-height: 1.48; }
+  .bullet {
+    background: var(--secondary, #f7f9f4);
+    border: 1px solid var(--border, #dde5d8);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="phone">
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="memories">📖 Memories</button>
+      <button class="tab-btn" data-tab="shop">🛍️ Shop & Decor</button>
+    </div>
+
+    <!-- Memories Tab -->
+    <div class="pane active" id="pane-memories">
+      <div class="card">
+        <span class="card-tag">💌 Today's Mutual Prompt</span>
+        <p class="prompt-q">"What tiny thing made you smile today?"</p>
+
+        <div class="answer-box" id="partnerAnswerBox">
+          <strong>Partner:</strong>
+          <span id="partnerText" class="blurred">Found a sunny cafe near Old Montreal with warm sesame bagels!</span>
+          <div class="lock-overlay" id="lockOverlay">🔒 Reply to unlock Partner's answer</div>
+        </div>
+
+        <div id="yourReplyArea">
+          <div class="reply-row">
+            <input class="reply-input" id="promptInput" value="Iced matcha + seeing Mochi level up!" />
+            <button class="btn-primary" id="submitPrompt">Unlock</button>
+          </div>
+        </div>
+        <div id="yourSavedReply" style="display:none; font-size:11.5px; background:#FFF9E6; border:1px solid #4A3F35; border-radius:8px; padding:6px 8px;"></div>
+      </div>
+
+      <div class="card">
+        <span class="card-tag sage">📸 Photo Drop · Yesterday</span>
+        <div class="photo-mock">
+          <span>❄️ Old Montreal Walk</span>
+          <span style="font-size:24px;">🥯☕️</span>
+        </div>
+        <p class="photo-caption">"First St-Viateur bagel in the snow! Saving one for when you visit."</p>
+        <div class="meta-sm">Sent by You · +30 EXP · Warm Treat</div>
+      </div>
+
+      <div class="card" style="background:#FFF9E6;">
+        <span class="card-tag">✨ Milestone · Day 18</span>
+        <p class="photo-caption"><strong>Mochi evolved into Young Duckling (Lv. 5)!</strong> Unlocked the Sprout head accessory.</p>
+      </div>
+    </div>
+
+    <!-- Shop & Decor Tab -->
+    <div class="pane" id="pane-shop">
+      <div class="wallet">
+        <span>Shared Room Wallet</span>
+        <span>★ <span id="starBalance">145</span></span>
+      </div>
+
+      <div class="equipped-bar" id="equippedSummary">
+        Active in Room: 🌱 Sprout · 🔮 Snow Globe
+      </div>
+
+      <div class="shop-grid" id="shopGrid"></div>
+    </div>
+  </div>
+
+  <div class="side-info">
+    <h3>Prototype 3: Memories & Shared Shop</h3>
+    <p>Try submitting an answer to the <strong>Mutual-Reveal Daily Prompt</strong> to unlock your partner's hidden note, then switch to <strong>Shop & Decor</strong> to buy and equip Montreal room souvenirs.</p>
+    <div class="bullet">
+      <strong>Why these two tabs matter:</strong><br/>
+      • <strong>Memories</strong> turns 6 months of quick check-ins, photos, and prompts into a keepsake diary.<br/>
+      • <strong>Shop & Decor</strong> uses shared Stars from feeding so either partner can surprise the other with a new hat or Montreal souvenir in the room.
+    </div>
+  </div>
+</div>
+
+<script>
+// Tabs
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('pane-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+// Mutual-reveal prompt
+document.getElementById('submitPrompt').addEventListener('click', () => {
+  const txt = document.getElementById('promptInput').value.trim() || 'Thinking of you!';
+  document.getElementById('partnerText').classList.remove('blurred');
+  document.getElementById('lockOverlay').style.display = 'none';
+  document.getElementById('yourReplyArea').style.display = 'none';
+  const saved = document.getElementById('yourSavedReply');
+  saved.style.display = 'block';
+  saved.innerHTML = `<strong>You:</strong> ${txt} <span style="color:#678964;font-weight:800;">(+25 EXP!)</span>`;
+});
+
+// Shared shop items
+let stars = 145;
+const items = [
+  { id: 'beanie', ico: '🧶', name: 'Montreal Beanie', slot: 'Duck Hat', price: 45, owned: false, equipped: false },
+  { id: 'bagel', ico: '🥯', name: 'Sesame Bagel', slot: 'Wall Shelf', price: 35, owned: false, equipped: false },
+  { id: 'maple', ico: '🍁', name: 'Maple Leaf Jar', slot: 'Wall Shelf', price: 40, owned: false, equipped: false },
+  { id: 'lamp', ico: '🛋️', name: 'Butter Cushion', slot: 'Floor Corner', price: 60, owned: false, equipped: false },
+  { id: 'sprout', ico: '🌱', name: 'Tiny Sprout', slot: 'Duck Hat', price: 0, owned: true, equipped: true },
+  { id: 'globe', ico: '🔮', name: 'MTL Snow Globe', slot: 'Wall Shelf', price: 0, owned: true, equipped: true }
+];
+
+function renderShop() {
+  document.getElementById('starBalance').textContent = stars;
+  const active = items.filter(i => i.equipped).map(i => `${i.ico} ${i.name}`);
+  document.getElementById('equippedSummary').textContent = 'Active in Room: ' + (active.length ? active.join(' · ') : 'Default room');
+
+  const grid = document.getElementById('shopGrid');
+  grid.innerHTML = '';
+  items.forEach(item => {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    let btnLabel = `Buy · ★ ${item.price}`;
+    let btnClass = 'item-btn';
+    if (item.equipped) { btnLabel = 'Placed ✓'; btnClass += ' equipped'; }
+    else if (item.owned) { btnLabel = 'Place in Room'; btnClass += ' owned'; }
+
+    card.innerHTML = `
+      <div class="item-ico">${item.ico}</div>
+      <div class="item-name">${item.name}</div>
+      <div class="item-slot">${item.slot}</div>
+      <button class="${btnClass}">${btnLabel}</button>
+    `;
+    card.querySelector('button').addEventListener('click', () => {
+      if (!item.owned) {
+        if (stars < item.price) return;
+        stars -= item.price;
+        item.owned = true;
+        item.equipped = true;
+      } else {
+        item.equipped = !item.equipped;
+      }
+      renderShop();
+    });
+    grid.appendChild(card);
+  });
+}
+
+renderShop();
+</script>
+</body>
+</html>

@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MeAwake Prototype 2: Egg Hatch & Continuous Duck Evolution</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #3b332b);
+  }
+
+  .wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 4px 0 8px;
+  }
+
+  .card-shell {
+    width: 348px;
+    max-width: 100%;
+    background: #F4F7EF;
+    border: 2px solid #4A3F35;
+    border-radius: 22px;
+    box-shadow: 0 5px 0 #4A3F35;
+    overflow: hidden;
+    color: #4A3F35;
+  }
+
+  .hdr {
+    background: #DCE8D8;
+    border-bottom: 2px solid #4A3F35;
+    padding: 9px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 800;
+  }
+  .pill {
+    background: #FFF9E6;
+    border: 1.5px solid #4A3F35;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 10.5px;
+    font-weight: 800;
+  }
+
+  .canvas-box {
+    background: #EDF3E7;
+    position: relative;
+    display: flex;
+    justify-content: center;
+    padding: 10px 0 6px;
+  }
+  canvas#evoCanvas {
+    width: 300px;
+    height: 174px;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    display: block;
+  }
+
+  .stage-caption {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #FFFDF5;
+    border: 1.5px solid #4A3F35;
+    border-radius: 8px;
+    padding: 2px 10px;
+    font-size: 10.5px;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+
+  .body-sec {
+    background: #FFF9E6;
+    border-top: 2px solid #4A3F35;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .exp-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .exp-track {
+    height: 12px;
+    background: #E8EEDB;
+    border: 1.5px solid #4A3F35;
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .exp-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #8BB985, #F4C95D);
+    transition: width 0.3s ease;
+  }
+
+  .warm-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .warm-btn {
+    background: #FFFDF5;
+    border: 1.5px solid #4A3F35;
+    border-radius: 10px;
+    padding: 7px 8px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #4A3F35;
+    cursor: pointer;
+    box-shadow: 0 2px 0 #4A3F35;
+  }
+  .warm-btn:active { transform: translateY(2px); box-shadow: none; }
+  .warm-btn.warmed {
+    background: #F7E396;
+  }
+
+  .feed-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .strip-box {
+    background: #DCE8D8;
+    border-top: 2px solid #4A3F35;
+    padding: 8px 10px 10px;
+  }
+  .strip-title {
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 6px;
+  }
+  .evo-strip {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+  }
+  .evo-node {
+    background: #FFFDF5;
+    border: 1.5px solid #4A3F35;
+    border-radius: 8px;
+    padding: 5px 2px;
+    text-align: center;
+    font-size: 9.5px;
+    font-weight: 800;
+    cursor: pointer;
+    opacity: 0.55;
+  }
+  .evo-node.unlocked { opacity: 1; background: #FFF9E6; }
+  .evo-node.current { background: #F7E396; box-shadow: 0 2px 0 #4A3F35; }
+  .evo-ico { font-size: 15px; display: block; margin-bottom: 1px; }
+
+  /* Right panel */
+  .side-panel {
+    width: 310px;
+    max-width: 100%;
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #d8dfd2);
+    border-radius: var(--radius, 14px);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    font-size: 12px;
+  }
+  .side-title { font-size: 13px; font-weight: 800; margin: 0; }
+  .side-sub { margin: 0; font-size: 11.5px; color: var(--muted-foreground, #667066); line-height: 1.45; }
+  .label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted-foreground, #667066);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 5px;
+  }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    border: 1px solid var(--border, #c5d1be);
+    background: var(--secondary, #f3f6ef);
+    color: var(--foreground, #3b332b);
+    border-radius: 8px;
+    padding: 5px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .chip.active {
+    background: #A8C3A4;
+    border-color: #4A3F35;
+    color: #2c241d;
+  }
+  .notes-box {
+    background: var(--secondary, #f7f9f4);
+    border: 1px solid var(--border, #dde5d8);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card-shell">
+    <div class="hdr">
+      <span>🥚 Growth & Evolution</span>
+      <span class="pill" id="stagePill">Stage 1 · Egg</span>
+    </div>
+
+    <div class="canvas-box">
+      <canvas id="evoCanvas" width="150" height="87"></canvas>
+      <div class="stage-caption" id="stageCaption">Warm the egg together to hatch!</div>
+    </div>
+
+    <div class="body-sec">
+      <div class="exp-head">
+        <span id="lvLabel">Lv. 0 · Unhatched Egg</span>
+        <span id="expLabel">0 / 2 Warmed</span>
+      </div>
+      <div class="exp-track"><div class="exp-fill" id="expFill" style="width: 0%"></div></div>
+
+      <div class="warm-row" id="warmRow">
+        <button class="warm-btn" id="warmYou">🤲 You: Warm Egg</button>
+        <button class="warm-btn" id="warmPartner">🤲 Partner: Warm Egg</button>
+      </div>
+
+      <div class="feed-row" id="feedRow" style="display:none;">
+        <button class="warm-btn" id="btnAddSmall">🌾 Feed (+40 EXP)</button>
+        <button class="warm-btn" id="btnAddBig">✨ Quest Burst (+180 EXP)</button>
+      </div>
+    </div>
+
+    <div class="strip-box">
+      <div class="strip-title">Egg to Reunion Keepsake Strip (Tap to preview)</div>
+      <div class="evo-strip" id="evoStrip">
+        <div class="evo-node current unlocked" data-jump="0"><span class="evo-ico">🥚</span>Lv.0</div>
+        <div class="evo-node" data-jump="1"><span class="evo-ico">🐣</span>Lv.1</div>
+        <div class="evo-node" data-jump="5"><span class="evo-ico">🐥</span>Lv.5</div>
+        <div class="evo-node" data-jump="15"><span class="evo-ico">🦆</span>Lv.15</div>
+        <div class="evo-node" data-jump="30"><span class="evo-ico">👑</span>Lv.30+</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="side-panel">
+    <h3 class="side-title">Prototype 2: Egg Hatch & Continuous Growth</h3>
+    <p class="side-sub">Start by tapping both <strong>Warm Egg</strong> buttons to see the Day 1 hatch sequence, then feed EXP to watch Mochi level up and evolve across the 6 months.</p>
+
+    <div>
+      <div class="label">Try On Accessories (Unlocked as you grow)</div>
+      <div class="chip-row">
+        <button class="chip active" data-hat="none">None</button>
+        <button class="chip" data-hat="sprout">🌱 Sprout</button>
+        <button class="chip" data-hat="beanie">🧶 Montreal Beanie</button>
+        <button class="chip" data-hat="crown">👑 Lv.45 Crown</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="label">Quick Jump</div>
+      <div class="chip-row">
+        <button class="chip" id="resetEgg">Reset to Egg</button>
+        <button class="chip" data-jump-btn="45">Jump to Lv. 45 Radiant</button>
+      </div>
+    </div>
+
+    <div class="notes-box" id="stageInfo">
+      <strong>Egg (Day 1):</strong> Sits in a warm woven nest. Both partners tap to warm and name it; once both confirm, it cracks open into Lv. 1 Duckling.
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('evoCanvas');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+const st = {
+  youWarm: false,
+  partnerWarm: false,
+  hatched: false,
+  level: 0,
+  exp: 0,
+  hat: 'none',
+  tick: 0,
+  burst: 0,
+  particles: []
+};
+
+function xpForLevel(lv) { return 80 + Math.max(0, lv - 1) * 15; }
+
+function stageMeta(lv) {
+  if (!st.hatched || lv === 0) return {
+    idx: 0, name: 'Egg', badge: 'Stage 1 · Egg',
+    caption: 'Warm the egg together to hatch!',
+    desc: '<strong>Egg (Day 1):</strong> Sits in a warm woven nest. Both partners tap to warm and name it; once both confirm, it cracks open into Lv. 1 Duckling.'
+  };
+  if (lv < 5) return {
+    idx: 1, name: 'Duckling', badge: 'Stage 2 · Duckling',
+    caption: 'Tiny fluffy hatchling · Next evo at Lv. 5',
+    desc: '<strong>Duckling (Lv. 1 to 4):</strong> Tiny butter-yellow ball of fluff with big orange feet. Waddles slowly and naps on the rug.'
+  };
+  if (lv < 15) return {
+    idx: 2, name: 'Young Duckling', badge: 'Stage 3 · Young',
+    caption: 'Growing feathers · Next evo at Lv. 15',
+    desc: '<strong>Young Duckling (Lv. 5 to 14):</strong> Taller cream-and-yellow plumage, curious hops, peeks out the Montreal and Home windows.'
+  };
+  if (lv < 30) return {
+    idx: 3, name: 'Teen Duck', badge: 'Stage 4 · Teen',
+    caption: 'Playful wing flaps · Next evo at Lv. 30',
+    desc: '<strong>Teen Duck (Lv. 15 to 29):</strong> Plump expressive duck with full hat support and fun reactions to Montreal souvenirs.'
+  };
+  if (lv < 45) return {
+    idx: 4, name: 'Adult Duck', badge: 'Stage 5 · Adult',
+    caption: 'Full cozy companion · Radiant at Lv. 45',
+    desc: '<strong>Adult Duck (Lv. 30 to 44):</strong> Round huggable call-duck form. Packs a tiny pixel suitcase in the final 14 days!'
+  };
+  return {
+    idx: 4, name: 'Radiant Duck', badge: 'Lv. 45+ · Radiant',
+    caption: '✨ Max Evolution + Golden Flair ✨',
+    desc: '<strong>Radiant Flair (Lv. 45+):</strong> Keeps leveling with a tiny golden crown and floating pixel star sparkles all the way to Day 0.'
+  };
+}
+
+function spawnSparkles(n, colors) {
+  const cols = colors || ['#F4C95D', '#FFF9E6', '#A8C3A4', '#F2994A'];
+  for (let i = 0; i < n; i++) {
+    st.particles.push({
+      x: 75 + (Math.random() - 0.5) * 32,
+      y: 44 + (Math.random() - 0.5) * 20,
+      vx: (Math.random() - 0.5) * 1.6,
+      vy: -Math.random() * 1.4 - 0.3,
+      c: cols[i % cols.length],
+      life: 36 + Math.random() * 20
+    });
+  }
+}
+
+function updateUI() {
+  const m = stageMeta(st.level);
+  document.getElementById('stagePill').textContent = m.badge;
+  document.getElementById('stageCaption').textContent = m.caption;
+  document.getElementById('stageInfo').innerHTML = m.desc;
+
+  if (!st.hatched) {
+    const w = (st.youWarm ? 1 : 0) + (st.partnerWarm ? 1 : 0);
+    document.getElementById('lvLabel').textContent = 'Lv. 0 · Unhatched Egg';
+    document.getElementById('expLabel').textContent = `${w} / 2 Warmed`;
+    document.getElementById('expFill').style.width = (w * 50) + '%';
+    document.getElementById('warmRow').style.display = 'grid';
+    document.getElementById('feedRow').style.display = 'none';
+    document.getElementById('warmYou').classList.toggle('warmed', st.youWarm);
+    document.getElementById('warmPartner').classList.toggle('warmed', st.partnerWarm);
+    document.getElementById('warmYou').textContent = st.youWarm ? '💛 You Warmed It!' : '🤲 You: Warm Egg';
+    document.getElementById('warmPartner').textContent = st.partnerWarm ? '💛 Partner Warmed!' : '🤲 Partner: Warm Egg';
+  } else {
+    const need = xpForLevel(st.level);
+    document.getElementById('lvLabel').textContent = `Lv. ${st.level} · ${m.name}`;
+    document.getElementById('expLabel').textContent = `${st.exp} / ${need} EXP`;
+    document.getElementById('expFill').style.width = Math.min(100, Math.round((st.exp / need) * 100)) + '%';
+    document.getElementById('warmRow').style.display = 'none';
+    document.getElementById('feedRow').style.display = 'grid';
+  }
+
+  document.querySelectorAll('.evo-node').forEach(node => {
+    const req = parseInt(node.dataset.jump, 10);
+    const unlocked = (req === 0) || (st.hatched && st.level >= req);
+    node.classList.toggle('unlocked', unlocked);
+    const active = (req === 0 && !st.hatched)
+      || (req === 1 && st.hatched && st.level < 5)
+      || (req === 5 && st.level >= 5 && st.level < 15)
+      || (req === 15 && st.level >= 15 && st.level < 30)
+      || (req === 30 && st.level >= 30);
+    node.classList.toggle('current', active);
+  });
+}
+
+function tryHatch() {
+  if (st.youWarm && st.partnerWarm && !st.hatched) {
+    st.hatched = true;
+    st.level = 1;
+    st.exp = 0;
+    st.burst = 28;
+    spawnSparkles(26, ['#FFF9E6', '#F7E396', '#F2994A', '#D9B382']);
+  }
+  updateUI();
+}
+
+function addExp(amt) {
+  if (!st.hatched) return;
+  const oldStage = stageMeta(st.level).idx;
+  st.exp += amt;
+  let need = xpForLevel(st.level);
+  while (st.exp >= need) {
+    st.exp -= need;
+    st.level += 1;
+    need = xpForLevel(st.level);
+    spawnSparkles(14);
+  }
+  if (stageMeta(st.level).idx > oldStage || st.level === 45) {
+    st.burst = 30;
+    spawnSparkles(28);
+  }
+  updateUI();
+}
+
+document.getElementById('warmYou').addEventListener('click', () => {
+  st.youWarm = true;
+  spawnSparkles(8, ['#F7E396', '#E67E5A']);
+  tryHatch();
+});
+document.getElementById('warmPartner').addEventListener('click', () => {
+  st.partnerWarm = true;
+  spawnSparkles(8, ['#F7E396', '#A8C3A4']);
+  tryHatch();
+});
+document.getElementById('btnAddSmall').addEventListener('click', () => addExp(40));
+document.getElementById('btnAddBig').addEventListener('click', () => addExp(180));
+
+document.querySelectorAll('[data-jump]').forEach(el => {
+  el.addEventListener('click', () => {
+    const lv = parseInt(el.dataset.jump, 10);
+    if (lv === 0) {
+      st.hatched = false; st.youWarm = false; st.partnerWarm = false; st.level = 0; st.exp = 0;
+    } else {
+      st.hatched = true; st.youWarm = true; st.partnerWarm = true; st.level = lv; st.exp = 25;
+      st.burst = 22; spawnSparkles(18);
+    }
+    updateUI();
+  });
+});
+
+document.getElementById('resetEgg').addEventListener('click', () => {
+  st.hatched = false; st.youWarm = false; st.partnerWarm = false; st.level = 0; st.exp = 0;
+  updateUI();
+});
+document.querySelector('[data-jump-btn="45"]').addEventListener('click', () => {
+  st.hatched = true; st.youWarm = true; st.partnerWarm = true; st.level = 45; st.exp = 100;
+  st.burst = 26; spawnSparkles(26);
+  updateUI();
+});
+
+document.querySelectorAll('[data-hat]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-hat]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    st.hat = btn.dataset.hat;
+  });
+});
+
+function px(x, y, w, h, c) {
+  ctx.fillStyle = c;
+  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+
+function drawHat(cx, topY) {
+  const h = (st.level >= 45 && st.hat === 'none') ? 'crown' : st.hat;
+  if (h === 'sprout') {
+    px(cx, topY - 3, 1, 4, '#678964');
+    px(cx - 2, topY - 4, 2, 2, '#7FA37C');
+    px(cx + 1, topY - 4, 2, 2, '#A8C3A4');
+  } else if (h === 'beanie') {
+    px(cx - 5, topY - 4, 11, 5, '#4A3F35');
+    px(cx - 4, topY - 3, 9, 3, '#E67E5A');
+    px(cx - 5, topY - 1, 11, 2, '#FFF9E6');
+    px(cx - 1, topY - 6, 3, 2, '#FFF9E6');
+  } else if (h === 'crown') {
+    const floatY = Math.round(Math.sin(st.tick * 0.12) * 1.5);
+    px(cx - 4, topY - 6 + floatY, 9, 4, '#4A3F35');
+    px(cx - 3, topY - 5 + floatY, 7, 2, '#F4C95D');
+    px(cx - 3, topY - 7 + floatY, 2, 2, '#F4C95D');
+    px(cx, topY - 7 + floatY, 2, 2, '#FFF6CF');
+    px(cx + 3, topY - 7 + floatY, 2, 2, '#F4C95D');
+  }
+}
+
+function drawScene() {
+  px(0, 0, 150, 87, '#EDF3E7');
+
+  // Morning sun halo behind isometric rug pad
+  ctx.fillStyle = st.burst > 0 ? '#FFF6C4' : '#E3ECD9';
+  ctx.beginPath();
+  ctx.arc(75, 44, 30 + (st.burst > 0 ? 4 : 0), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Isometric rug pad
+  ctx.beginPath();
+  ctx.moveTo(75, 48); ctx.lineTo(116, 63); ctx.lineTo(75, 78); ctx.lineTo(34, 63);
+  ctx.closePath();
+  ctx.fillStyle = '#F7E396'; ctx.fill();
+  ctx.strokeStyle = '#4A3F35'; ctx.lineWidth = 1; ctx.stroke();
+
+  const cx = 75, baseY = 60;
+  const bob = Math.round(Math.sin(st.tick * 0.12) * 1.4);
+
+  if (!st.hatched || st.level === 0) {
+    // Cozy rounded woven straw nest
+    px(cx - 12, baseY - 2, 24, 5, '#4A3F35');
+    px(cx - 14, baseY - 1, 28, 3, '#4A3F35');
+    px(cx - 11, baseY - 1, 22, 3, '#D9B382');
+    px(cx - 13, baseY, 26, 1, '#C49A68');
+    px(cx - 9, baseY - 1, 18, 1, '#F2DFC4');
+
+    // Rounded pixel-art speckled Egg silhouette
+    const wobble = (st.youWarm || st.partnerWarm) ? Math.round(Math.sin(st.tick * 0.45) * 1.5) : 0;
+    const ex = cx + wobble;
+    // Outer espresso outline (tapered egg oval)
+    px(ex - 3, baseY - 19, 6, 1, '#4A3F35');
+    px(ex - 5, baseY - 18, 10, 2, '#4A3F35');
+    px(ex - 6, baseY - 16, 12, 3, '#4A3F35');
+    px(ex - 7, baseY - 13, 14, 9, '#4A3F35');
+    px(ex - 6, baseY - 4, 12, 3, '#4A3F35');
+    px(ex - 4, baseY - 1, 8, 1, '#4A3F35');
+    // Warm cream egg fill
+    px(ex - 3, baseY - 18, 6, 1, '#FFF9E6');
+    px(ex - 4, baseY - 17, 8, 2, '#FFF9E6');
+    px(ex - 5, baseY - 15, 10, 3, '#FFF9E6');
+    px(ex - 6, baseY - 12, 12, 8, '#FFF9E6');
+    px(ex - 5, baseY - 4, 10, 2, '#F2E5C6');
+    // Sunlight shine + cozy speckles
+    px(ex - 4, baseY - 14, 2, 4, '#FFFFFF');
+    px(ex - 3, baseY - 15, 2, 1, '#FFFFFF');
+    px(ex + 1, baseY - 13, 2, 2, '#F4C95D');
+    px(ex - 3, baseY - 8, 2, 2, '#E6C27A');
+    px(ex + 2, baseY - 7, 2, 2, '#A8C3A4');
+  } else if (st.level < 5) {
+    // Stage 2: Tiny round Duckling
+    const y = baseY + bob;
+    px(cx - 5, baseY + 1, 11, 2, 'rgba(74,63,53,0.18)');
+    px(cx - 3, baseY, 3, 2, '#F2994A');
+    px(cx + 1, baseY, 3, 2, '#F2994A');
+    px(cx - 6, y - 11, 13, 11, '#4A3F35');
+    px(cx - 5, y - 10, 11, 9, '#F7E396');
+    px(cx - 4, y - 10, 6, 4, '#FFF8D6');
+    px(cx - 1, y - 13, 3, 2, '#F4C95D'); // tiny fluff tuft
+    px(cx + 1, y - 7, 2, 2, '#4A3F35'); // big eye
+    px(cx + 1, y - 7, 1, 1, '#FFFFFF');
+    px(cx - 1, y - 5, 2, 1, '#F2A794');
+    px(cx + 5, y - 6, 3, 2, '#F2994A'); // tiny beak
+    drawHat(cx, y - 11);
+  } else if (st.level < 15) {
+    // Stage 3: Young Duckling
+    const y = baseY + bob;
+    px(cx - 7, baseY + 1, 15, 3, 'rgba(74,63,53,0.18)');
+    px(cx - 4, baseY, 3, 2, '#F2994A');
+    px(cx + 2, baseY, 3, 2, '#F2994A');
+    px(cx - 8, y - 8, 16, 9, '#4A3F35');
+    px(cx - 7, y - 7, 14, 7, '#F7E396');
+    px(cx - 6, y - 17, 12, 10, '#4A3F35');
+    px(cx - 5, y - 16, 10, 8, '#FFF5C2');
+    px(cx - 4, y - 16, 5, 3, '#FFFDF0');
+    px(cx + 1, y - 13, 2, 2, '#4A3F35');
+    px(cx + 1, y - 13, 1, 1, '#FFFFFF');
+    px(cx - 1, y - 11, 2, 1, '#F2A794');
+    px(cx + 5, y - 12, 4, 3, '#F2994A');
+    px(cx - 3, y - 4, 6, 3, '#F4C95D');
+    drawHat(cx, y - 17);
+  } else if (st.level < 30) {
+    // Stage 4: Teen Duck (plump white & butter plumage)
+    const y = baseY + bob;
+    px(cx - 9, baseY + 1, 18, 3, 'rgba(74,63,53,0.2)');
+    px(cx - 5, baseY, 4, 2, '#F2994A');
+    px(cx + 2, baseY, 4, 2, '#F2994A');
+    px(cx - 10, y - 10, 20, 11, '#4A3F35');
+    px(cx - 9, y - 9, 18, 9, '#FFF9E6');
+    px(cx - 8, y - 4, 16, 4, '#F7E396');
+    px(cx - 12, y - 9, 3, 4, '#FFF9E6'); // tail
+    px(cx - 6, y - 21, 13, 12, '#4A3F35');
+    px(cx - 5, y - 20, 11, 10, '#FFFDF5');
+    px(cx + 2, y - 16, 2, 2, '#4A3F35');
+    px(cx + 2, y - 16, 1, 1, '#FFFFFF');
+    px(cx, y - 14, 2, 1, '#F2A794');
+    px(cx + 6, y - 15, 5, 3, '#F2994A');
+    const wingY = (Math.floor(st.tick / 14) % 2 === 0) ? y - 6 : y - 5;
+    px(cx - 4, wingY, 8, 4, '#F4C95D');
+    drawHat(cx, y - 21);
+  } else {
+    // Stage 5: Adult Cozy Call Duck (+ Radiant sparkles at Lv.45+)
+    const y = baseY + bob;
+    px(cx - 11, baseY + 1, 22, 3, 'rgba(74,63,53,0.2)');
+    px(cx - 6, baseY, 4, 3, '#F2994A');
+    px(cx + 2, baseY, 4, 3, '#F2994A');
+    px(cx - 12, y - 12, 24, 13, '#4A3F35');
+    px(cx - 11, y - 11, 22, 11, '#FFFDF5');
+    px(cx - 10, y - 5, 20, 5, '#F7E396');
+    px(cx - 14, y - 11, 3, 5, '#FFF9E6'); // curled duck tail
+    px(cx - 7, y - 24, 15, 13, '#4A3F35');
+    px(cx - 6, y - 23, 13, 11, '#FFFDF5');
+    // Sage cozy neck scarf!
+    px(cx - 7, y - 12, 15, 3, '#7FA37C');
+    px(cx + 3, y - 10, 3, 4, '#A8C3A4');
+    // Face
+    px(cx + 3, y - 19, 2, 2, '#4A3F35');
+    px(cx + 3, y - 19, 1, 1, '#FFFFFF');
+    px(cx + 1, y - 17, 3, 1, '#F2A794');
+    px(cx + 7, y - 18, 6, 3, '#F2994A');
+    px(cx + 8, y - 17, 4, 1, '#D97830');
+    px(cx - 5, y - 7, 9, 5, '#F4C95D');
+    drawHat(cx, y - 24);
+    if (st.level >= 45 && st.tick % 16 === 0) {
+      spawnSparkles(2, ['#F4C95D', '#FFF9E6']);
+    }
+  }
+
+  st.particles.forEach(p => px(p.x, p.y, 2, 2, p.c));
+}
+
+function loop() {
+  st.tick++;
+  if (st.burst > 0) st.burst--;
+  st.particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.04; p.life--; });
+  st.particles = st.particles.filter(p => p.life > 0);
+  drawScene();
+  requestAnimationFrame(loop);
+}
+
+updateUI();
+loop();
+</script>
+</body>
+</html>
