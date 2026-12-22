@@ -1,0 +1,16 @@
+.git
+.gitignore
+.DS_Store
+.next
+node_modules
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+public/uploads/*
+!public/uploads/.gitkeep
+prototypes
+tests
+coverage
+README.md
+PLAN.md

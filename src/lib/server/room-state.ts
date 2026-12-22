@@ -4,9 +4,6 @@
  * so concurrent actions from both partners serialize cleanly.
  */
 
-import { randomUUID } from "node:crypto";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, max, or, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import { isCatalogIncomplete, otherAvatarKey, seedStaticCatalog } from "@/db/catalog";
@@ -52,6 +49,11 @@ import { addDays, type CycleDate } from "@/lib/game/time";
 import { ROOMS, isRoomId, type RoomId } from "@/lib/room-slots";
 import { ApiError, badRequest, conflict, notFound } from "./errors";
 import {
+  UPLOADS_PUBLIC_PREFIX,
+  deleteUploadedPhoto,
+  saveUploadedPhoto,
+} from "./uploads";
+import {
   FEEDING_ACTIVITY_TYPES,
   activityMessage,
   countdownMilestoneKeys,
@@ -81,7 +83,7 @@ type Executor = Database | Tx;
 
 const RECENT_ACTIVITY_LIMIT = 30;
 const NOTE_CANDIDATE_LIMIT = 20;
-export const UPLOADS_PUBLIC_PREFIX = "/uploads";
+export { UPLOADS_PUBLIC_PREFIX };
 
 /** The shared room clock. Quests, prompts, and the streak key off Montreal's 4 AM cycle. */
 export function roomCycleDate(now: Date): CycleDate {
@@ -692,19 +694,10 @@ async function recordActivity(tx: Tx, input: RecordActivityInput): Promise<Actio
   };
 }
 
-function uploadsDir(): string {
-  return path.join(process.cwd(), "public", "uploads");
-}
-
-/** Writes a validated photo to public/uploads and returns its public key. */
-async function savePhoto(dataUrl: string): Promise<{ photoKey: string; filePath: string }> {
+/** Validates and persists a photo to S3 (or local uploads in dev). */
+async function savePhoto(dataUrl: string): Promise<{ photoKey: string; filename: string }> {
   const photo = parsePhotoDataUrl(dataUrl);
-  const fileName = `${randomUUID()}.${photo.ext}`;
-  const dir = uploadsDir();
-  await mkdir(dir, { recursive: true });
-  const filePath = path.join(dir, fileName);
-  await writeFile(filePath, photo.bytes, { flag: "wx" });
-  return { photoKey: `${UPLOADS_PUBLIC_PREFIX}/${fileName}`, filePath };
+  return saveUploadedPhoto(photo);
 }
 
 export async function logActivity(
@@ -732,7 +725,7 @@ export async function logActivity(
     });
     return await respond(partnerId, feedback, now);
   } catch (error) {
-    if (saved) await unlink(saved.filePath).catch(() => undefined);
+    if (saved) await deleteUploadedPhoto(saved.filename).catch(() => undefined);
     throw error;
   }
 }

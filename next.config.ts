@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   reactStrictMode: true,
   // Pin the workspace root: a lockfile higher up the tree otherwise confuses Turbopack.
   turbopack: { root: process.cwd() },
