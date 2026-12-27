@@ -27,8 +27,16 @@ export default async function JoinPage({ params }: { params: Promise<{ token: st
 
   if (!preview) return <InactiveInvite />;
 
-  const daysLeft = Math.max(0, Math.ceil((new Date(preview.returnDate).getTime() - Date.now()) / MS_PER_DAY));
-  return <JoinInviteForm token={token} preview={preview} daysLeft={daysLeft} />;
+  const nowMs = Date.now();
+  const daysLeft = preview.returnDate
+    ? Math.max(0, Math.ceil((new Date(preview.returnDate).getTime() - nowMs) / MS_PER_DAY))
+    : null;
+  const chapterDay = Math.max(
+    1,
+    Math.floor(Math.max(0, nowMs - new Date(preview.tripStartDate).getTime()) / MS_PER_DAY) + 1,
+  );
+
+  return <JoinInviteForm token={token} preview={preview} daysLeft={daysLeft} chapterDay={chapterDay} />;
 }
 
 function InactiveInvite() {
@@ -38,7 +46,7 @@ function InactiveInvite() {
         <img src="/assets/duck/egg-idle.png" alt="" className="pixelated h-24 w-24 opacity-80" />
         <h1 className="font-pixel text-[15px] leading-snug">{INVITE_INACTIVE_MESSAGE}</h1>
         <p className="text-[12px] font-bold leading-snug text-ink/65">
-          It may have been used already, or a fresh link was made. Ask your partner to copy the newest invite from the room.
+          It may have been used already, or a fresh link was made. Ask your housemate to copy the newest invite from the room.
         </p>
         <div className="mt-1 grid w-full grid-cols-2 gap-2">
           <Link

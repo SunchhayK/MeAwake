@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { QuestDTO, RoomStateResponse } from "@/lib/api-types";
 import type { ActionKind } from "./ActionModals";
-import { computeQuestCounts, questActionMeta } from "./diegetic-helpers";
+import { computeQuestCounts, questActionMeta, type QuestActionMeta } from "./diegetic-helpers";
 import { PixelButton } from "./pixel-ui";
 
 interface Props {
@@ -15,6 +15,31 @@ interface Props {
   onCountdownTap?: () => string;
 }
 
+const EXTRA_QUEST_HINT: Record<string, { hint: string; action?: QuestActionMeta }> = {
+  share_treat: {
+    hint: "Give any pantry treat to a companion in the house.",
+    action: { target: "focusDuck", label: "Give Treat 🍪", tone: "sage" },
+  },
+  host_feast: {
+    hint: "Both members place a treat on the courtyard feast tray.",
+    action: { target: "focusDuck", label: "To Courtyard 🧺", tone: "butter" },
+  },
+  send_gift: {
+    hint: "Tuck a surprise note, photo, or treat inside a room.",
+    action: { target: "focusDuck", label: "Hide Gift 🎁", tone: "sage" },
+  },
+};
+
+function resolveQuestAction(
+  quest: QuestDTO,
+  opts: { isEgg: boolean; mineFed: boolean; petName: string },
+): QuestActionMeta | null {
+  const base = questActionMeta(quest, opts);
+  if (base) return base;
+  if (quest.completedAt || opts.isEgg) return null;
+  return EXTRA_QUEST_HINT[quest.questKey]?.action ?? null;
+}
+
 export function QuestsSheet({
   room,
   onOpenAction,
@@ -23,7 +48,7 @@ export function QuestsSheet({
   onOpenJourney,
   onCountdownTap,
 }: Props) {
-  const { couple, countdown, bowl, currentPartner, quests, todayPrompt } = room;
+  const { couple, countdown, house, bowl, currentPartner, quests, todayPrompt } = room;
   const [reactionLine, setReactionLine] = useState<string | null>(null);
   const viewerIsYou = currentPartner.slug === "you";
   const mineFed = viewerIsYou ? bowl.youFed : bowl.partnerFed;
@@ -35,15 +60,25 @@ export function QuestsSheet({
   const weeklyQuests = quests.filter((q) => q.scope === "weekly");
   const promptPending = Boolean(todayPrompt && !todayPrompt.yourAnswer);
 
-  const reunited = countdown.phase === "reunion";
-  const countdownTitle = reunited
-    ? "🎉 Reunited!"
-    : countdown.phase === "final_24h"
-      ? "🎫 Less than 24h left!"
-      : `✈️ ${countdown.daysLeft} ${countdown.daysLeft === 1 ? "day" : "days"} left`;
+  const isEvergreen = countdown.daysLeft === null || countdown.totalDays === null;
+  const reunited = !isEvergreen && countdown.phase === "reunion";
+
+  const countdownTitle = isEvergreen
+    ? `🌿 Day ${countdown.tripDay} · ${countdown.title}`
+    : reunited
+      ? "🎉 Reunited!"
+      : countdown.phase === "final_24h"
+        ? "🎫 Less than 24h left!"
+        : `✈️ ${countdown.daysLeft} ${countdown.daysLeft === 1 ? "day" : "days"} left`;
+
+  const countdownSubtitle = isEvergreen
+    ? countdown.nextMilestoneDay !== null
+      ? `Next keepsake: Day ${countdown.nextMilestoneDay} · ${countdown.progressPct}% there`
+      : "Evergreen chapter · every day counts"
+    : `Day ${countdown.tripDay} of ${countdown.totalDays} · ${countdown.progressPct}% complete`;
 
   const triggerQuest = (quest: QuestDTO) => {
-    const meta = questActionMeta(quest, { isEgg, mineFed, petName });
+    const meta = resolveQuestAction(quest, { isEgg, mineFed, petName });
     if (!meta) return;
     if (meta.target === "focusDuck") {
       onFocusDuck();
@@ -58,19 +93,17 @@ export function QuestsSheet({
 
   return (
     <div className="flex flex-col gap-4 px-3 pt-3 pb-6">
-      {/* Countdown & Streak Banner */}
+      {/* Chapter & Lifetime Bowls Banner */}
       <section
         className="rounded-[14px] border-2 border-ink bg-cream p-3 shadow-[0_3px_0_var(--color-ink)]"
         aria-labelledby="quests-countdown-title"
       >
         <div className="flex items-start justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h3 id="quests-countdown-title" className="font-pixel text-[14px] leading-snug text-ink">
               {countdownTitle}
             </h3>
-            <p className="mt-0.5 text-[11px] font-bold text-ink/60">
-              Day {countdown.tripDay} of {countdown.totalDays} · {countdown.progressPct}% complete
-            </p>
+            <p className="mt-0.5 text-[11px] font-bold text-ink/60">{countdownSubtitle}</p>
           </div>
           <PixelButton
             tone="sage"
@@ -83,13 +116,20 @@ export function QuestsSheet({
 
         <div className="mt-2.5 h-2.5 overflow-hidden rounded-[6px] border-[1.5px] border-ink bg-sage-mist">
           <div
-            className="h-full bg-[linear-gradient(90deg,#A8C3A4,#F4C95D,#E67E5A)] transition-[width] duration-500"
+            className={`h-full transition-[width] duration-500 ${
+              isEvergreen
+                ? "bg-[linear-gradient(90deg,#A8C3A4,#F4C95D)]"
+                : "bg-[linear-gradient(90deg,#A8C3A4,#F4C95D,#E67E5A)]"
+            }`}
             style={{ width: `${Math.min(100, Math.max(0, countdown.progressPct))}%` }}
           />
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold">
-          <span className="inline-flex items-center gap-1 rounded-[8px] border-[1.5px] border-ink bg-butter px-2 py-0.5">
+          <span className="inline-flex items-center gap-1 rounded-[8px] border-[1.5px] border-ink bg-butter px-2 py-0.5 tabular-nums">
+            🥣 {house.lifetimeFullBowls} {house.lifetimeFullBowls === 1 ? "full bowl" : "full bowls"}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-[8px] border-[1.5px] border-ink bg-[#FFFDF5] px-2 py-0.5 tabular-nums">
             🔥 {couple.currentStreak}d streak
           </span>
           {couple.freezeTokens > 0 ? (
@@ -100,7 +140,7 @@ export function QuestsSheet({
               🧣 {couple.freezeTokens} {couple.freezeTokens === 1 ? "freeze" : "freezes"}
             </span>
           ) : null}
-          <span className="inline-flex items-center gap-1 rounded-[8px] border-[1.5px] border-ink bg-[#FFFDF5] px-2 py-0.5">
+          <span className="inline-flex items-center gap-1 rounded-[8px] border-[1.5px] border-ink bg-[#FFFDF5] px-2 py-0.5 tabular-nums">
             <span className="text-[#C99A1E]">★</span> {couple.starsBalance} shared
           </span>
         </div>
@@ -156,7 +196,9 @@ export function QuestsSheet({
               counts.allDailyDone ? "bg-sage text-ink" : "bg-butter text-ink"
             }`}
           >
-            {counts.allDailyDone ? `All done ✓ (${counts.dailyDone}/${counts.dailyTotal})` : `${counts.dailyDone}/${counts.dailyTotal}`}
+            {counts.allDailyDone
+              ? `All done ✓ (${counts.dailyDone}/${counts.dailyTotal})`
+              : `${counts.dailyDone}/${counts.dailyTotal}`}
           </span>
         </div>
         {dailyQuests.length === 0 ? (
@@ -219,8 +261,9 @@ function QuestRow({
   const done = Boolean(quest.completedAt);
   const progress = Math.min(quest.progress, quest.target);
   const pct = quest.target > 0 ? Math.min(100, (progress / quest.target) * 100) : 0;
-  const action = questActionMeta(quest, { isEgg, mineFed, petName });
+  const action = resolveQuestAction(quest, { isEgg, mineFed, petName });
   const waitingPartner = !done && quest.questKey === "full_bowl" && mineFed && !isEgg;
+  const hint = !done ? EXTRA_QUEST_HINT[quest.questKey]?.hint : undefined;
 
   return (
     <li
@@ -231,10 +274,15 @@ function QuestRow({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <p className={`text-[12.5px] leading-snug font-extrabold ${done ? "text-ink/60 line-through" : "text-ink"}`}>
+          <p
+            className={`text-[12.5px] leading-snug font-extrabold ${
+              done ? "text-ink/60 line-through" : "text-ink"
+            }`}
+          >
             {quest.scope === "weekly" ? "🗓️ " : ""}
             {quest.title}
           </p>
+          {hint ? <p className="mt-0.5 text-[10.5px] font-semibold text-ink/60">{hint}</p> : null}
           <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-extrabold">
             <span className="rounded-[5px] border border-ink/60 bg-sage-mist px-1.5 py-[1px] tabular-nums">
               {progress}/{quest.target}

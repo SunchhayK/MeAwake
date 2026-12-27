@@ -1,27 +1,130 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { AvatarKey } from "@/lib/api-types";
+import type { AvatarKey, HouseChapterType, HouseRelationshipType } from "@/lib/api-types";
 import { CLIENT_AVATAR_KEYS as AVATAR_KEYS, avatarSrc } from "./avatar-paths";
 import { PixelButton, inputClass } from "./pixel-ui";
 
-/** Shared pieces of the onboarding wizard, the join form, and the invite cards. */
+/** Shared pieces of onboarding, invite joining, login, and settings. */
 
 export { avatarSrc };
 
 export const MIN_PASSCODE_LENGTH = 4;
 
 export const AVATAR_LABEL: Record<AvatarKey, string> = {
-  beanie: "Beanie & Scarf",
-  lily: "Blooming Lily",
+  beanie: "Beanie",
+  lily: "Lily",
+  glasses: "Glasses",
+  scarf: "Scarf",
+  headphones: "Headphones",
+  beret: "Beret",
+  sprout: "Sprout",
+  nightcap: "Nightcap",
 };
 
+export interface RelationshipOption {
+  value: HouseRelationshipType;
+  icon: string;
+  label: string;
+  shortLabel: string;
+}
+
+export const RELATIONSHIP_OPTIONS: readonly RelationshipOption[] = [
+  { value: "couple", icon: "💕", label: "Partner / Couple", shortLabel: "Couple" },
+  { value: "friends", icon: "🤝", label: "Best Friends", shortLabel: "Best Friends" },
+  { value: "family", icon: "🏡", label: "Family", shortLabel: "Family" },
+  { value: "roommates", icon: "🔑", label: "Roommates", shortLabel: "Roommates" },
+];
+
+export interface ChapterTypeOption {
+  value: HouseChapterType;
+  icon: string;
+  label: string;
+  description: string;
+  defaultTitle: string;
+  placeholderTitle: string;
+  evergreen: boolean;
+}
+
+export const CHAPTER_TYPE_OPTIONS: readonly ChapterTypeOption[] = [
+  {
+    value: "countdown",
+    icon: "⏳",
+    label: "Countdown to a reunion / date",
+    description: "Tracks days until you are back together.",
+    defaultTitle: "Countdown Together",
+    placeholderTitle: "Summer Reunion",
+    evergreen: false,
+  },
+  {
+    value: "open_ended",
+    icon: "🌙",
+    label: "Apart, no fixed end date",
+    description: "Evergreen chapter counting every day you show up.",
+    defaultTitle: "Our Cozy Chapter",
+    placeholderTitle: "Autumn Abroad",
+    evergreen: true,
+  },
+  {
+    value: "living_together",
+    icon: "🏡",
+    label: "Living together / everyday home",
+    description: "No end date. Built for shared daily rituals.",
+    defaultTitle: "Living Together",
+    placeholderTitle: "Our Cozy Apartment",
+    evergreen: true,
+  },
+  {
+    value: "next_trip",
+    icon: "✈️",
+    label: "Countdown to next trip / event",
+    description: "Start a fresh timer for your next adventure.",
+    defaultTitle: "Next Trip",
+    placeholderTitle: "Spring Getaway",
+    evergreen: false,
+  },
+];
+
+export function isEvergreenChapter(type: HouseChapterType): boolean {
+  return type === "open_ended" || type === "living_together";
+}
+
+export function relationshipLabel(type: HouseRelationshipType): string {
+  return RELATIONSHIP_OPTIONS.find((opt) => opt.value === type)?.shortLabel ?? "Pair";
+}
+
+export function chapterTypeOption(type: HouseChapterType): ChapterTypeOption {
+  return CHAPTER_TYPE_OPTIONS.find((opt) => opt.value === type) ?? CHAPTER_TYPE_OPTIONS[0]!;
+}
+
+export function chapterTypeLabel(type: HouseChapterType): string {
+  return chapterTypeOption(type).label;
+}
+
+export function toDateInput(value: string | null | undefined): string {
+  if (!value) return "";
+  const m = value.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m?.[1] ?? "";
+}
+
+export function formatCalendarDay(value: string | null | undefined): string {
+  const d = toDateInput(value);
+  if (!d) return "";
+  const [y, mo, da] = d.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(y ?? 1970, (mo ?? 1) - 1, da ?? 1)));
+}
+
 export const TIMEZONE_CHIPS: { city: string; timezone: string }[] = [
-  { city: "Montreal", timezone: "America/Toronto" },
-  { city: "Ho Chi Minh", timezone: "Asia/Ho_Chi_Minh" },
+  { city: "Toronto", timezone: "America/Toronto" },
   { city: "New York", timezone: "America/New_York" },
   { city: "London", timezone: "Europe/London" },
   { city: "Tokyo", timezone: "Asia/Tokyo" },
+  { city: "Ho Chi Minh", timezone: "Asia/Ho_Chi_Minh" },
 ];
 
 const FALLBACK_TIMEZONES = [
@@ -140,20 +243,23 @@ export function InviteUrlField({ url, id }: { url: string; id?: string }) {
   );
 }
 
-/** Two big tactile avatar cards. */
+/** Crisp 4x2 grid of all 8 cozy avatars. Duplicates with housemates are allowed. */
 export function AvatarPicker({
   value,
   onChange,
   legend,
+  hint,
 }: {
   value: AvatarKey;
   onChange: (key: AvatarKey) => void;
   legend: string;
+  hint?: string;
 }) {
   return (
     <fieldset>
-      <legend className="mb-2 text-[13px] font-extrabold text-ink">{legend}</legend>
-      <div className="grid grid-cols-2 gap-2.5">
+      <legend className="mb-1.5 text-[13px] font-extrabold text-ink">{legend}</legend>
+      {hint ? <p className="mb-2 text-[11px] font-bold text-ink/60">{hint}</p> : null}
+      <div className="grid grid-cols-4 gap-2">
         {AVATAR_KEYS.map((key) => {
           const active = value === key;
           return (
@@ -162,7 +268,7 @@ export function AvatarPicker({
               type="button"
               aria-pressed={active}
               onClick={() => onChange(key)}
-              className={`relative flex flex-col items-center gap-1.5 rounded-[16px] border-2 px-2 pt-3 pb-2.5 transition-[transform,box-shadow,background-color] duration-75 active:translate-y-[2px] active:shadow-none ${
+              className={`relative flex min-w-0 flex-col items-center gap-1 rounded-[14px] border-2 px-1 pt-2 pb-1.5 transition-[transform,box-shadow,background-color] duration-75 active:translate-y-[2px] active:shadow-none ${
                 active
                   ? "border-ink bg-butter shadow-[0_3px_0_var(--color-ink)]"
                   : "border-ink/30 bg-[#FFFDF5] text-ink/65 shadow-[0_2px_0_rgba(74,63,53,.25)] hover:border-ink/50"
@@ -171,19 +277,21 @@ export function AvatarPicker({
               {active ? (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-2 -right-2 grid h-6 w-6 animate-[mw-pop-in_.25s_ease-out] place-items-center rounded-full border-[1.5px] border-ink bg-[#FFFDF5] text-[12px] leading-none text-terracotta shadow-[0_1.5px_0_var(--color-ink)]"
+                  className="absolute -top-1.5 -right-1.5 grid h-5 w-5 animate-[mw-pop-in_.25s_ease-out] place-items-center rounded-full border-[1.5px] border-ink bg-[#FFFDF5] text-[10px] leading-none text-terracotta shadow-[0_1.5px_0_var(--color-ink)]"
                 >
                   ♥
                 </span>
               ) : null}
               <span
-                className={`grid h-[72px] w-[72px] place-items-center overflow-hidden rounded-full border-2 ${
-                  active ? "animate-[mw-hop_.55s_ease-out] border-ink bg-sage-mist" : "border-ink/30 bg-[#F4F1E6] opacity-80"
+                className={`grid aspect-square w-full max-w-[56px] place-items-center overflow-hidden rounded-full border-2 ${
+                  active ? "animate-[mw-hop_.55s_ease-out] border-ink bg-sage-mist" : "border-ink/30 bg-[#F4F1E6] opacity-85"
                 }`}
               >
                 <img src={avatarSrc(key)} alt="" className="pixelated h-full w-full object-cover" />
               </span>
-              <span className="text-center text-[13px] font-black leading-tight text-ink">{AVATAR_LABEL[key]}</span>
+              <span className="w-full truncate text-center text-[10px] font-black leading-tight text-ink">
+                {AVATAR_LABEL[key]}
+              </span>
             </button>
           );
         })}

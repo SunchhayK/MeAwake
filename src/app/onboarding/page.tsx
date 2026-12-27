@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { getCurrentPartner } from "@/lib/auth";
 import { getOnboardingStatus } from "@/lib/server/onboarding";
@@ -8,14 +7,10 @@ import { getOnboardingStatus } from "@/lib/server/onboarding";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Welcome · MeAwake",
+  title: "Start a Homestead · MeAwake",
 };
 
 export default async function OnboardingPage() {
-  const status = await getOnboardingStatus();
-  if (status.initialized) {
-    const partner = await getCurrentPartner();
-    redirect(partner ? "/" : "/login");
-  }
-  return <OnboardingWizard />;
+  const [status, partner] = await Promise.all([getOnboardingStatus(), getCurrentPartner()]);
+  return <OnboardingWizard hasExistingHouses={status.initialized} isSignedIn={Boolean(partner)} />;
 }
