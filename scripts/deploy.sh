@@ -38,12 +38,12 @@ backup_database() {
   BACKUP_FILE="backups/pre-deploy-${CONTAINER}-${ts}.sql.gz"
 
   # Extract host without ever logging DATABASE_URL or credentials.
-  db_host="$(printf '%s' "${DATABASE_URL}" | sed -E 's|^[^:]+://([^@]+@)?([^:/?]+).*$|\2|')"
+  db_host="$(printf '%s' "${DATABASE_URL}" | sed -E 's#^[^:]+://([^@]+@)?([^:/?]+).*$#\2#')"
 
   echo "[deploy] Backing up PostgreSQL to ${BACKUP_FILE}..."
   if docker ps --format '{{.Names}}' | grep -qx "${PG_CONTAINER}" && { [ -n "${PG_CONTAINER_FORCE:-}" ] || [ "${db_host}" = "${PG_CONTAINER}" ] || [ "${db_host}" = "localhost" ] || [ "${db_host}" = "127.0.0.1" ] || [ "${db_host}" = "host.docker.internal" ]; }; then
     local local_url
-    local_url="$(printf '%s' "${DATABASE_URL}" | sed -E "s|@(${PG_CONTAINER}|host\.docker\.internal)(:[0-9]+)?/|@127.0.0.1\2/|")"
+    local_url="$(printf '%s' "${DATABASE_URL}" | sed -E "s#@(${PG_CONTAINER}|host\.docker\.internal)(:[0-9]+)?/#@127.0.0.1\2/#")"
     docker exec -e PG_BACKUP_URL="${local_url}" "${PG_CONTAINER}" \
       sh -c 'pg_dump --clean --if-exists --no-owner --no-acl "$PG_BACKUP_URL"' \
       | gzip -9 > "${BACKUP_FILE}"
