@@ -9,6 +9,8 @@ export interface DecorToggleState {
   lanternOn: boolean;
   recordPlaying: boolean;
   fairyTwinkle: boolean;
+  moonLanternOn?: boolean;
+  paperLanternsOn?: boolean;
 }
 
 interface Props {
@@ -22,6 +24,8 @@ interface Props {
   decorateMode: boolean;
   onTap: (item: RoomItemDTO, room: RoomId, slotId: string, anchorX: number, anchorY: number) => void;
 }
+
+const RUG_KEYS = new Set(["decor_flower_rug", "decor_picnic_blanket", "decor_star_rug"]);
 
 export function DecorItemView({
   item,
@@ -39,33 +43,43 @@ export function DecorItemView({
 
   const lampLit = key === "decor_lamp" && toggles.lampOn;
   const lanternLit = key === "decor_lantern" && toggles.lanternOn;
+  const moonLit = key === "decor_moon_lantern" && (toggles.moonLanternOn ?? true);
+  const paperLit = key === "decor_paper_lanterns" && (toggles.paperLanternsOn ?? true);
   const recordSpinning = key === "decor_record_player" && toggles.recordPlaying;
   const fairyLit = key === "decor_fairy_lights" && toggles.fairyTwinkle;
   const isFloatie = key === "decor_floatie";
   const isVine = key === "decor_wall_vine";
   const isChime = key === "decor_windchime";
-  const isRug = key === "decor_flower_rug" || slotKind === "rug";
+  const isMoonLantern = key === "decor_moon_lantern";
+  const isPaperLanterns = key === "decor_paper_lanterns";
+  const isTeaKettle = key === "decor_tea_kettle";
+  const isBirdbath = key === "decor_birdbath";
+  const isTelescope = key === "decor_telescope";
+  const isHerbBox = key === "decor_herb_box";
+  const isSquishy = key === "decor_plushie" || key === "decor_corgi_cushion";
+  const isRug = RUG_KEYS.has(key) || slotKind === "rug";
   const hitbox = decorHitboxPct(key);
   const interactive = !decorateMode && !isRug;
 
-  const isPlushie = key === "decor_plushie";
   // Continuous ambient animation classes
   const ambientClass = isFloatie
     ? "animate-[mw-floatie-bob_2.8s_ease-in-out_infinite]"
-    : isVine
+    : isVine || isMoonLantern || isPaperLanterns
       ? "animate-[mw-sway-gentle_4.2s_ease-in-out_infinite] origin-top"
       : isChime
         ? "animate-[mw-sway-gentle_3.6s_ease-in-out_infinite] origin-top"
-        : fairyLit
-          ? "animate-[mw-twinkle_2.1s_ease-in-out_infinite]"
-          : "";
+        : isHerbBox
+          ? "animate-[mw-sway-gentle_5.0s_ease-in-out_infinite] origin-bottom"
+          : fairyLit
+            ? "animate-[mw-twinkle_2.1s_ease-in-out_infinite]"
+            : "";
 
-  // Tap reaction animation classes (overrides via nested wrapper so transforms never collide)
+  // Tap reaction animation classes (nested wrapper keeps transforms independent)
   const tapClass =
     jiggleKey > 0
-      ? isPlushie
+      ? isSquishy
         ? "animate-[mw-squish_.48s_ease-out]"
-        : isChime
+        : isChime || isMoonLantern
           ? "animate-[mw-chime-swing_1.1s_ease-out] origin-top"
           : "animate-[mw-jiggle_.48s_ease-out]"
       : "";
@@ -74,9 +88,28 @@ export function DecorItemView({
     ? "drop-shadow(0 0 10px rgba(255,214,102,0.92)) brightness(1.08)"
     : lanternLit
       ? "drop-shadow(0 0 10px rgba(255,196,86,0.9)) brightness(1.06)"
-      : recordSpinning
-        ? "drop-shadow(0 0 6px rgba(244,201,93,0.45))"
-        : undefined;
+      : moonLit
+        ? "drop-shadow(0 0 12px rgba(255,226,138,0.92)) brightness(1.08)"
+        : paperLit
+          ? "drop-shadow(0 0 9px rgba(255,198,112,0.88)) brightness(1.06)"
+          : recordSpinning
+            ? "drop-shadow(0 0 6px rgba(244,201,93,0.45))"
+            : undefined;
+
+  const ariaLabel =
+    key === "decor_lamp"
+      ? `${item.name} (${lampLit ? "on" : "off"}). Tap to toggle.`
+      : key === "decor_lantern"
+        ? `${item.name} (${lanternLit ? "lit" : "off"}). Tap to toggle.`
+        : key === "decor_moon_lantern"
+          ? `${item.name} (${moonLit ? "glowing" : "off"}). Tap to toggle.`
+          : key === "decor_paper_lanterns"
+            ? `${item.name} (${paperLit ? "lit" : "off"}). Tap to toggle.`
+            : key === "decor_record_player"
+              ? `${item.name} (${recordSpinning ? "playing" : "paused"}). Tap to toggle music.`
+              : key === "decor_fairy_lights"
+                ? `${item.name} (${fairyLit ? "twinkling" : "dim"}). Tap to toggle.`
+                : `Interact with ${item.name}`;
 
   return (
     <div
@@ -127,6 +160,75 @@ export function DecorItemView({
         </>
       ) : null}
 
+      {/* Crescent amber halo for lit Moon Lantern */}
+      {moonLit ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-[52%] rounded-full animate-[mw-twinkle_3.6s_ease-in-out_infinite]"
+          style={{
+            background:
+              "radial-gradient(circle, rgba(255,232,148,0.56) 0%, rgba(255,210,115,0.2) 45%, rgba(255,210,115,0) 74%)",
+          }}
+        />
+      ) : null}
+
+      {/* Soft string of amber halos for lit Paper Lanterns */}
+      {paperLit ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-[-20%] top-[18%] h-[62%] rounded-full animate-[mw-twinkle_2.9s_ease-in-out_infinite]"
+          style={{
+            background:
+              "radial-gradient(ellipse, rgba(255,216,132,0.52) 0%, rgba(255,188,108,0.18) 52%, rgba(255,188,108,0) 76%)",
+          }}
+        />
+      ) : null}
+
+      {/* Gentle rising steam puffs for the Copper Tea Kettle */}
+      {isTeaKettle ? (
+        <>
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              aria-hidden="true"
+              className="pointer-events-none absolute h-[14%] w-[14%] rounded-full bg-cream/85 animate-[mw-steam_2.1s_ease-out_infinite]"
+              style={{
+                left: `${22 + i * 7}%`,
+                top: `${16 - (i % 2) * 4}%`,
+                animationDelay: `${i * 700}ms`,
+                ["--dx" as string]: `${(i - 1) * 5}px`,
+              }}
+            />
+          ))}
+        </>
+      ) : null}
+
+      {/* Gentle turquoise water ripples on the Stone Birdbath */}
+      {isBirdbath ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-[28%] left-1/2 h-[18%] w-[52%] rounded-[50%] border border-[#B8EEF6]/85 animate-[mw-water-ripple_2.8s_ease-out_infinite]"
+            style={{ transform: "translate(-50%, -50%)", animationFillMode: "both", opacity: 0 }}
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-[28%] left-1/2 h-[18%] w-[52%] rounded-[50%] border border-white/75 animate-[mw-water-ripple_2.8s_ease-out_infinite]"
+            style={{ transform: "translate(-50%, -50%)", animationDelay: "1.4s", animationFillMode: "both", opacity: 0 }}
+          />
+        </>
+      ) : null}
+
+      {/* Subtle starlight glint on the Brass Telescope lens */}
+      {isTelescope ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-[12%] left-[24%] text-[10px] text-[#FFF7C2] [text-shadow:0_0_5px_#FFE082] animate-[mw-ambient-glint_3.8s_ease-in-out_infinite]"
+        >
+          ✦
+        </span>
+      ) : null}
+
       {/* Gentle expanding ripples around the bobbing Duck Pond Floatie */}
       {isFloatie && slotKind === "pond" ? (
         <>
@@ -143,7 +245,7 @@ export function DecorItemView({
         </>
       ) : null}
 
-      {/* Floating pixel music notes when the Vinyl Record Player is spinning! */}
+      {/* Floating pixel music notes when the Vinyl Record Player is spinning */}
       {recordSpinning ? (
         <>
           <span
@@ -186,7 +288,7 @@ export function DecorItemView({
         </span>
       </span>
 
-      {/* Tight content-only hit button (rugs pass taps cleanly through to walkable floor & portals!) */}
+      {/* Tight content-only hit button (rugs pass taps cleanly through to walkable floor & portals) */}
       {interactive ? (
         <button
           type="button"
@@ -195,17 +297,7 @@ export function DecorItemView({
             e.stopPropagation();
             onTap(item, room, slotId, anchor.x, anchor.bottom - anchor.size * COTTAGE_WH_RATIO * 0.4);
           }}
-          aria-label={
-            key === "decor_lamp"
-              ? `${item.name} (${lampLit ? "on" : "off"}). Tap to toggle.`
-              : key === "decor_lantern"
-                ? `${item.name} (${lanternLit ? "lit" : "off"}). Tap to toggle.`
-                : key === "decor_record_player"
-                  ? `${item.name} (${recordSpinning ? "playing" : "paused"}). Tap to toggle music.`
-                  : key === "decor_fairy_lights"
-                    ? `${item.name} (${fairyLit ? "twinkling" : "dim"}). Tap to toggle.`
-                    : `Interact with ${item.name}`
-          }
+          aria-label={ariaLabel}
           title={item.name}
           className="pointer-events-auto absolute cursor-pointer outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-yolk"
           style={{

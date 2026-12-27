@@ -12,19 +12,31 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import type { RoomItemDTO, RoomStateResponse } from "@/lib/api-types";
+import type {
+  ActionFeedback,
+  CityWeather,
+  HiddenGiftSummaryDTO,
+  MutationResponse,
+  PetDTO,
+  RoomItemDTO,
+  RoomStateResponse,
+  VinylSongRecord,
+} from "@/lib/api-types";
+import { SPECIES_CATALOG, TREAT_META, companionStageForBowls, COMPANION_GROWN_FULL_BOWLS } from "@/lib/pets";
 import {
   ROOMS,
+  ROOM_IDS,
   effectivePlacement,
   slotsForRoom,
+  wingForRoom,
   type RoomId,
   type RoomSlot,
+  type WingId,
 } from "@/lib/room-slots";
 import type { ActionKind } from "./ActionModals";
-import { errorMessage } from "./api-client";
+import { apiRequest, errorMessage } from "./api-client";
 import { DecorItemView, type DecorToggleState } from "./DecorItemView";
 import {
-  calendarHeaderLabel,
   computeQuestCounts,
   computeSpeechBubblePlacement,
   formatClock,
@@ -35,13 +47,16 @@ import {
 } from "./diegetic-helpers";
 import {
   CLIMB_SPEED,
+  COURTYARD_POIS,
   GARDEN_HOTSPOTS,
   GARDEN_POIS,
+  KITCHEN_POIS,
   LEFT_WINDOW_GLASS_CLIP,
   LOFT_HOTSPOTS,
   LOFT_POIS,
   NAP_MAX_MS,
   NAP_MIN_MS,
+  OBSERVATORY_POIS,
   POIS,
   POND_CENTER,
   PROMPT_ENVELOPE_ANCHOR,
@@ -53,19 +68,18 @@ import {
   SWIM_MIN_MS,
   WALK_SPEED,
   canAutoRoamFrom,
-  chooseNextRoomBehavior,
   clampToRoomFloor,
   createInitialDuckState,
   floorForY,
   getActiveObstacles,
   isInStairAlcove,
   isPointInPolygon,
-  planFloorTransfer,
   planWalkTo,
   planZoomies,
   replanDuringClimb,
   roomHomePoint,
   stepDuckMovement,
+  visualDistance,
   type DuckActivity,
   type DuckMotionState,
   type Facing,
@@ -73,16 +87,32 @@ import {
   type PoiId,
   type Point,
 } from "./duck-ai";
+import {
+  advanceRoomTransfer,
+  applyPetSeparation,
+  choosePetRoomBehavior,
+  nextPairSceneDelayMs,
+  pickPairScene,
+  planRoomTransfer,
+  speciesProfile,
+  steerTowardDraggedTreat,
+  type RoomTransferPlan,
+} from "./pet-ai";
+import { PetActorView, type PetWearableInput } from "./PetActorView";
 import { ConfettiBurst, ErrorNote, PixelButton, inputClass } from "./pixel-ui";
 import {
+  playBasketRustle,
   playChime,
   playChirp,
   playClick,
+  playDoorStep,
   playEat,
   playEggWiggle,
   playFootstep,
+  playGiftChime,
   playNap,
-  playQuack,
+  playPetVoice,
+  playPourKibble,
   playRustle,
   playSnowChime,
   playSplash,
@@ -95,6 +125,7 @@ import {
   stopRecordPlayerMusic,
 } from "./sound-fx";
 import {
+  ANNEX_IMAGE,
   BOWL_ANCHOR,
   BOWL_HITBOX_PCT,
   COTTAGE_IMAGE,
@@ -112,16 +143,12 @@ import {
   anchorStyle,
   decorItemAnchor,
   decorObstacleFor,
-  duckAnchorAt,
-  duckHitboxPct,
-  duckSleepEyelids,
   duckSprite,
-  hatKindFromAsset,
-  hatStyle,
-  headCenterPct,
+  petAnchorAt,
+  petHeadCenterPct,
   shelfAnchorFor,
   slotCenterPct,
-  type DuckPose,
+  type PetSpritePose,
 } from "./sprite-layout";
 
 export interface StagePop {
@@ -130,9 +157,25 @@ export interface StagePop {
   tone: "exp" | "star" | "level";
 }
 
-export type HouseSheetKind = "memories" | "shop" | "journey" | "quests" | "pet";
+export type HouseSheetKind =
+  | "memories"
+  | "shop"
+  | "journey"
+  | "quests"
+  | "pet"
+  | "adoption"
+  | "pantry"
+  | "gifts";
 
-type SpeechCta = "shop" | "journey" | "decorate";
+type SpeechCta =
+  | { kind: "shop"; label: string }
+  | { kind: "journey"; label: string }
+  | { kind: "decorate"; label: string }
+  | { kind: "memories"; label: string }
+  | { kind: "pantry"; label: string }
+  | { kind: "gifts"; label: string; room?: RoomId; hotspotKey?: string }
+  | { kind: "adoption"; label: string }
+  | { kind: "url"; label: string; href: string };
 
 export type PetMoveIntent =
   | { kind: "home" }
@@ -147,156 +190,242 @@ export type PetMoveIntent =
   | { kind: "bed" }
   | { kind: "bowl"; openMenu?: boolean; munch?: boolean };
 
-/** Top-to-bottom cottage floor order. */
-export const STACKED_FLOOR_ORDER: readonly {
+export interface FloorOrderEntry {
   id: RoomId;
   floor: string;
   name: string;
   icon: string;
   zStack: number;
-}[] = [
+}
+
+/** Top-to-bottom West Wing (`cottage`) floor order. */
+export const STACKED_FLOOR_ORDER: readonly FloorOrderEntry[] = [
   { id: "garden", floor: "3F", name: "Conservatory", icon: "🌿", zStack: 3 },
   { id: "loft", floor: "2F", name: "Attic Loft", icon: "📖", zStack: 2 },
   { id: "living", floor: "1F", name: "Living", icon: "🏠", zStack: 1 },
 ];
 
-interface Props {
-  room: RoomStateResponse;
-  /** Shared persisted floor the duck (or egg) is currently on. */
-  duckRoom: RoomId;
-  decorateMode: boolean;
-  onToggleDecorate: (next?: boolean) => void;
-  onOpenSheet: (sheet: HouseSheetKind) => void;
-  onSelectSlot: (slot: RoomSlot) => void;
-  /** Called when the user taps a floor/object to move a hatched duck to another floor. */
-  onMovePet: (targetRoom: RoomId, intent?: PetMoveIntent) => void;
-  /** Called when the user tries to move an unhatched egg out of 1F Living. */
-  onNotify: (text: string) => void;
-  /** Scroll container ref so the 1F bowl menu closes cleanly on scroll. */
-  scrollContainerRef: RefObject<HTMLDivElement | null>;
-  /** Transient line for the duck (feedback, countdown taps). Wins over the default bubble. */
-  speech: { text: string; key: number; cta?: SpeechCta } | null;
-  pops: StagePop[];
-  /** Bump to make the duck hop happily. */
-  reactKey: number;
-  /** Bump after a feeding activity (check-in/photo/prompt/moment) to run to the bowl and munch! */
-  feedReactKey: number;
-  /** Bump to replay confetti over the duck's floor. */
-  confettiKey: number;
-  hatching: boolean;
-  onPet: () => void;
-  onEvolutionSeen: () => Promise<void>;
-  onAction: (kind: ActionKind) => void;
+/** Top-to-bottom East Wing (`annex`) floor order. */
+export const ANNEX_FLOOR_ORDER: readonly FloorOrderEntry[] = [
+  { id: "observatory", floor: "3F", name: "Roof Deck", icon: "🔭", zStack: 3 },
+  { id: "kitchen", floor: "2F", name: "Pantry", icon: "🍳", zStack: 2 },
+  { id: "courtyard", floor: "1F", name: "Courtyard", icon: "🌻", zStack: 1 },
+];
+
+const ALL_WING_ROOMS: Readonly<Record<WingId, readonly RoomId[]>> = {
+  cottage: ["garden", "loft", "living"],
+  annex: ["observatory", "kitchen", "courtyard"],
+};
+
+const ANNEX_HOTSPOTS = {
+  telescope: { left: 41.5, top: 21.5, width: 14.0, height: 11.5 },
+  skybridge: { left: 22.0, top: 27.5, width: 11.0, height: 10.0 },
+  kitchenCounter: { left: 37.5, top: 46.5, width: 17.5, height: 10.0 },
+  kitchenDoor: { left: 26.5, top: 43.0, width: 11.5, height: 14.0 },
+  kitchenWindow: { left: 61.0, top: 45.0, width: 12.0, height: 10.0 },
+  mailbox: { left: 24.0, top: 76.0, width: 8.0, height: 9.0 },
+  gate: { left: 30.0, top: 72.0, width: 10.0, height: 9.0 },
+  doghouse: { left: 43.0, top: 72.0, width: 14.0, height: 9.5 },
+  picnicLawn: { left: 44.0, top: 83.0, width: 16.0, height: 7.5 },
+} as const;
+
+const ADOPTION_BASKET_ANCHOR = { x: 56.5, bottom: 90.2, size: 11.2, padBottom: 0.08 };
+const FEAST_TRAY_ANCHOR = { x: 52.0, bottom: 87.2, size: 11.8, padBottom: 0.08 };
+
+/** Exact hotspot coordinates (% of 756x1344 wing art) for hidden gift sparkles across all 6 rooms. */
+const GIFT_HOTSPOT_COORDS: Readonly<Record<string, Point>> = {
+  // West Wing: 1F Living
+  "living:leftwindow": { x: 32.0, y: 72.5 },
+  "living:rightwindow": { x: 67.5, y: 72.5 },
+  "living:calendar": { x: 56.0, y: 70.5 },
+  "living:shelf": { x: 44.0, y: 70.0 },
+  "living:bed": { x: 50.0, y: 77.2 },
+  "living:plant": { x: 72.0, y: 80.5 },
+  "living:bowl": { x: 35.5, y: 85.2 },
+  "living:suitcase": { x: 29.4, y: 82.8 },
+  "living:rug": { x: 49.8, y: 86.0 },
+  // West Wing: 2F Loft
+  "loft:desk": { x: 34.0, y: 54.0 },
+  "loft:corkboard": { x: 43.5, y: 46.2 },
+  "loft:trunk": { x: 49.5, y: 51.8 },
+  "loft:map": { x: 57.0, y: 46.5 },
+  "loft:skylight": { x: 32.0, y: 46.0 },
+  "loft:window": { x: 67.0, y: 47.2 },
+  "loft:rug": { x: 49.7, y: 60.0 },
+  // West Wing: 3F Conservatory
+  "garden:pond": { x: 55.0, y: 35.0 },
+  "garden:leftwindows": { x: 35.0, y: 26.0 },
+  "garden:rightwindows": { x: 64.5, y: 26.0 },
+  "garden:deck": { x: 39.2, y: 37.8 },
+  "garden:plants": { x: 36.0, y: 32.5 },
+  // East Wing: 1F Courtyard
+  "courtyard:mailbox": { x: 28.0, y: 80.0 },
+  "courtyard:doghouse": { x: 50.0, y: 76.5 },
+  "courtyard:gate": { x: 34.5, y: 76.5 },
+  "courtyard:picnic": { x: 52.0, y: 86.5 },
+  "courtyard:lawn": { x: 63.0, y: 84.5 },
+  "courtyard:fence": { x: 66.0, y: 77.5 },
+  // East Wing: 2F Pantry Kitchen
+  "kitchen:counter": { x: 46.0, y: 51.2 },
+  "kitchen:pantry": { x: 46.0, y: 51.2 },
+  "kitchen:teapot": { x: 43.5, y: 49.8 },
+  "kitchen:door": { x: 32.0, y: 49.5 },
+  "kitchen:window": { x: 67.0, y: 50.5 },
+  "kitchen:shelves": { x: 56.5, y: 47.2 },
+  "kitchen:rug": { x: 52.0, y: 60.2 },
+  // East Wing: 3F Observatory
+  "observatory:telescope": { x: 48.0, y: 28.0 },
+  "observatory:lantern": { x: 54.0, y: 29.8 },
+  "observatory:skybridge": { x: 28.0, y: 33.0 },
+  "observatory:railing": { x: 63.0, y: 29.5 },
+  "observatory:mat": { x: 49.5, y: 34.6 },
+};
+
+function resolveGiftCoords(room: RoomId, hotspotKey: string): Point {
+  const normalized = hotspotKey.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const exact = GIFT_HOTSPOT_COORDS[`${room}:${normalized}`];
+  if (exact) return exact;
+  // Fuzzy alias match for snake_case keys like left_window, dog_house, picnic_blanket
+  for (const [k, pt] of Object.entries(GIFT_HOTSPOT_COORDS)) {
+    const [r, key] = k.split(":");
+    if (r === room && key && (normalized.includes(key) || key.includes(normalized))) {
+      return pt;
+    }
+  }
+  return roomHomePoint(room);
 }
 
-const PET_LINES = [
-  "Quack! 💛",
-  "*happy waddle*",
-  "Missed you both!",
-  "*cozy chirp*",
-  "Hehe, that tickles!",
-  "More pats please!",
-];
+const PORTAL_EDGE_LABELS: Readonly<Record<RoomId, { targetRoom: RoomId; label: string; side: "left" | "right"; yPct: number }>> = {
+  garden: { targetRoom: "observatory", label: "Roof Deck →", side: "right", yPct: 33.5 },
+  loft: { targetRoom: "kitchen", label: "Kitchen →", side: "right", yPct: 55.5 },
+  living: { targetRoom: "courtyard", label: "Yard →", side: "right", yPct: 79.0 },
+  observatory: { targetRoom: "garden", label: "← Garden", side: "left", yPct: 33.5 },
+  kitchen: { targetRoom: "loft", label: "← Loft", side: "left", yPct: 55.5 },
+  courtyard: { targetRoom: "living", label: "← Living", side: "left", yPct: 79.0 },
+};
+
+const HOLD_POUR_MS = 550;
+const SWIPE_MIN_X = 56;
+const PAIR_SCENE_INTERVAL_MIN_MS = 45_000;
+const EGG_STAY_TEXT = "The egg stays cozy in 1F Living until it hatches! 🥚";
+
+const PET_LINES_BY_SPECIES: Readonly<Record<string, readonly string[]>> = {
+  duck: ["Quack! 💛", "*happy waddle*", "Missed you both!", "*cozy chirp*", "More pats please!"],
+  cat: ["Mrrp! 🐾", "*slow blink*", "*soft purr*", "Loaf mode engaged!"],
+  bunny: ["*nose wiggle* 🐰", "*binky hop!*", "Got any sweet berries?", "*thump thump*"],
+  frog: ["Ribbit! 🐸", "Checking the sky…", "*plop hop*", "Cozy damp vibes!"],
+  corgi: ["Woof woof! 🐶", "*happy sploot*", "*tippy-taps!*", "Yard patrol reporting in!"],
+};
+
 const EGG_LINES = [
   "*wiggle wiggle*",
   "*tap tap* Is it warm out there?",
   "*the egg feels cozy*",
   "*soft warm heartbeat*",
 ];
+
 const SWIM_LINES = [
   "*splash splash!* Best pond ever! 💧",
   "Floating like a cloud! 🦆",
   "Cool toes, happy duck! 💦",
   "Lily pad life is so cozy! 🌿",
 ];
-const EGG_STAY_TEXT = "The egg stays cozy in 1F Living until it hatches! 🥚";
 
-interface Heart {
-  id: number;
-  drift: number;
-  x: number;
-  y: number;
-}
-interface RoomHeart {
-  id: number;
-  x: number;
-  y: number;
-  drift: number;
-}
-interface DustPuff {
-  id: number;
-  x: number;
-  y: number;
-  dx: number;
-}
-interface FloorRipple {
-  id: number;
-  x: number;
-  y: number;
-}
-interface SnowBurst {
-  id: number;
-  flakes: { x: number; dx: number; delay: number; size: number }[];
-}
-interface LeafParticle {
-  id: number;
-  x: number;
-  y: number;
-  dx: number;
-  delay: number;
-  color: string;
-}
-interface CrumbParticle {
-  id: number;
-  x: number;
-  y: number;
-  dx: number;
-  color: string;
-}
-interface SteamParticle {
-  id: number;
-  x: number;
-  y: number;
-  dx: number;
-  delay: number;
-}
-interface SparkleTrailDot {
-  id: number;
-  x: number;
-  y: number;
-}
-interface EmberParticle {
-  id: number;
-  x: number;
-  dx: number;
-}
-interface SunMote {
-  id: number;
-  x: number;
-  y: number;
-  dx: number;
-  dy: number;
-  delay: number;
-}
-interface SplashDrop {
-  id: number;
-  x: number;
-  y: number;
-  dx: number;
-}
-interface StarSparkle {
-  id: number;
-  x: number;
-  y: number;
-  delay: number;
-}
-interface ArrivalPuff {
-  id: number;
-  x: number;
-  y: number;
+function safeCalendarHeader(phase: string, daysLeft: number | null, tripDay: number): string {
+  if (phase === "reunion") return "🎉";
+  if (phase === "final_24h") return "<1d";
+  if (phase === "evergreen" || daysLeft === null) return `D${tripDay}`;
+  return `${daysLeft}d`;
 }
 
-interface DuckVisualUi {
+function weatherEmoji(kind: CityWeather["kind"] | undefined, daylight: boolean): string {
+  switch (kind) {
+    case "clear":
+      return daylight ? "☀️" : "🌙";
+    case "partly_cloudy":
+      return daylight ? "⛅" : "☁️";
+    case "cloudy":
+      return "☁️";
+    case "rain":
+      return "🌧️";
+    case "storm":
+      return "⛈️";
+    case "snow":
+      return "❄️";
+    case "fog":
+      return "🌫️";
+    default:
+      return daylight ? "☀️" : "🌙";
+  }
+}
+
+function safeHttpsUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function petLabel(pet: PetDTO): string {
+  const trimmed = pet.name?.trim();
+  if (trimmed) return trimmed;
+  if (pet.species === "duck" && pet.stage === "egg") return "Egg";
+  return SPECIES_CATALOG[pet.species].label;
+}
+
+/** Converts a pointer event on a zoomed 756x1344 wing plane into % coordinates. */
+function pointerToWingPct(e: { clientX: number; clientY: number }, el: HTMLElement): Point {
+  const rect = el.getBoundingClientRect();
+  return {
+    x: ((e.clientX - rect.left) / rect.width) * 100,
+    y: ((e.clientY - rect.top) / rect.height) * 100,
+  };
+}
+
+/** Maps a wing Y% (of 1344) into the outer clipped wrapper's vertical %. */
+function wingYToWrapperPct(wingY: number): number {
+  const planeHeightRatio = COTTAGE_ZOOM.widthPct * (1344 / 756); // 224
+  const topTrim = (-COTTAGE_ZOOM.topOffsetPct / 100) * COTTAGE_ZOOM.containerAspectPct; // 5.538
+  return (((wingY / 100) * planeHeightRatio - topTrim) / COTTAGE_ZOOM.containerAspectPct) * 100;
+}
+
+function depthZ(y: number): number {
+  return Math.round(y * 10);
+}
+
+function hitTestWingFloor(p: Point, wing: WingId): RoomId | null {
+  const rooms = ALL_WING_ROOMS[wing];
+  for (const floorId of rooms) {
+    if (isPointInPolygon(p, ROOM_FLOORS[floorId])) return floorId;
+  }
+  if (wing === "cottage") {
+    if (p.y >= 76.5 && p.y <= 93.0) return "living";
+    if (p.y >= 52.0 && p.y <= 67.2) return "loft";
+    if (p.y >= 29.0 && p.y <= 45.0) return "garden";
+  } else {
+    if (p.y >= 77.5 && p.y <= 93.0) return "courtyard";
+    if (p.y >= 52.0 && p.y <= 67.5) return "kitchen";
+    if (p.y >= 28.5 && p.y <= 40.5) return "observatory";
+  }
+  return null;
+}
+
+/** Guard ensuring a bumped reaction key triggers strictly once across stage transitions. */
+export function shouldHandleKeyBump(nextKey: number, lastHandledKey: number): boolean {
+  return nextKey > 0 && nextKey !== lastHandledKey;
+}
+
+interface PlacedEntry {
+  item: RoomItemDTO;
+  room: RoomId;
+  slotId: string;
+  kind: "floor" | "wall" | "rug" | "pond" | "shelf";
+}
+
+interface PetVisualUi {
   activity: DuckActivity;
   facing: Facing;
   inBed: boolean;
@@ -304,9 +433,10 @@ interface DuckVisualUi {
   isZooming: boolean;
   isClimbing: boolean;
   climbingToRoom: RoomId | null;
+  visualRoom: RoomId;
 }
 
-function toVisualUi(s: DuckMotionState): DuckVisualUi {
+function toVisualUi(s: DuckMotionState, visualRoom: RoomId): PetVisualUi {
   return {
     activity: s.activity,
     facing: s.facing,
@@ -315,10 +445,12 @@ function toVisualUi(s: DuckMotionState): DuckVisualUi {
     isZooming: s.isZooming,
     isClimbing: s.isClimbing,
     climbingToRoom: s.climbingToRoom,
+    visualRoom,
   };
 }
 
-function sameVisualUi(a: DuckVisualUi, b: DuckVisualUi): boolean {
+function sameVisualUi(a: PetVisualUi | undefined, b: PetVisualUi): boolean {
+  if (!a) return false;
   return (
     a.activity === b.activity &&
     a.facing === b.facing &&
@@ -326,8 +458,64 @@ function sameVisualUi(a: DuckVisualUi, b: DuckVisualUi): boolean {
     a.inPond === b.inPond &&
     a.isZooming === b.isZooming &&
     a.isClimbing === b.isClimbing &&
-    a.climbingToRoom === b.climbingToRoom
+    a.climbingToRoom === b.climbingToRoom &&
+    a.visualRoom === b.visualRoom
   );
+}
+
+interface Heart {
+  id: number;
+  drift: number;
+  x: number;
+  y: number;
+}
+interface RoomParticle {
+  id: number;
+  wing: WingId;
+  x: number;
+  y: number;
+  dx?: number;
+  dy?: number;
+  delay?: number;
+  color?: string;
+}
+interface SnowBurst {
+  id: number;
+  flakes: { x: number; dx: number; delay: number; size: number }[];
+}
+
+interface WingLayoutCache {
+  wrapW: number;
+  wrapH: number;
+  planeLeft: number;
+  planeTop: number;
+  planeW: number;
+  planeH: number;
+  badges: Array<{ id: string; rect: BoxRect; el: HTMLElement }>;
+  bowlPipsRect: BoxRect | null;
+  bowlRect: BoxRect | null;
+  bubbleW: number;
+  bubbleH: number;
+  plateW: number;
+  plateH: number;
+}
+
+function emptyLayoutCache(): WingLayoutCache {
+  return {
+    wrapW: 0,
+    wrapH: 0,
+    planeLeft: 0,
+    planeTop: 0,
+    planeW: 0,
+    planeH: 0,
+    badges: [],
+    bowlPipsRect: null,
+    bowlRect: null,
+    bubbleW: 0,
+    bubbleH: 0,
+    plateW: 86,
+    plateH: 24,
+  };
 }
 
 function useNow(intervalMs: number): Date {
@@ -352,60 +540,70 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
-/** Converts a pointer event on the zoomed cottage plane into % coordinates of 756x1344 art. */
-function pointerToCottagePct(e: { clientX: number; clientY: number }, el: HTMLElement): Point {
-  const rect = el.getBoundingClientRect();
-  return {
-    x: ((e.clientX - rect.left) / rect.width) * 100,
-    y: ((e.clientY - rect.top) / rect.height) * 100,
-  };
+interface StageSpeechInput {
+  text: string;
+  key: number;
+  cta?: SpeechCta;
 }
 
-/** Maps a cottage Y% (of 1344) into the outer clipped wrapper's vertical %. */
-function cottageYToWrapperPct(cottageY: number): number {
-  const planeHeightRatio = COTTAGE_ZOOM.widthPct * (1344 / 756); // 224
-  const topTrim = (-COTTAGE_ZOOM.topOffsetPct / 100) * COTTAGE_ZOOM.containerAspectPct; // 5.538
-  return (((cottageY / 100) * planeHeightRatio - topTrim) / COTTAGE_ZOOM.containerAspectPct) * 100;
-}
-
-/** Computes fine-grained z-index ordered by cottage Y across all 3 stories (`0..1000`). */
-function depthZ(y: number): number {
-  return Math.round(y * 10);
-}
-
-/** Determines which floor's walkable slab a tap inside the unified cottage plane belongs to. */
-function hitTestFloorTap(p: Point): RoomId | null {
-  for (const floorId of ["garden", "loft", "living"] as const) {
-    if (isPointInPolygon(p, ROOM_FLOORS[floorId])) return floorId;
-  }
-  // Allow slight forgiveness right near the edge of each walkable floor slab.
-  if (p.y >= 76.5 && p.y <= 93.0) return "living";
-  if (p.y >= 52.0 && p.y <= 67.2) return "loft";
-  if (p.y >= 29.0 && p.y <= 45.0) return "garden";
-  return null;
-}
-
-/** Guard ensuring a bumped reaction key triggers strictly once across stage transitions. */
-export function shouldHandleKeyBump(nextKey: number, lastHandledKey: number): boolean {
-  return nextKey > 0 && nextKey !== lastHandledKey;
-}
-
-interface PlacedEntry {
-  item: RoomItemDTO;
-  room: RoomId;
-  slotId: string;
-  kind: "floor" | "wall" | "rug" | "pond" | "shelf";
+export interface IsometricRoomStageProps {
+  room: RoomStateResponse;
+  /** Shared persisted floor the selected pet (or starter duck/egg) is currently on. */
+  duckRoom: RoomId;
+  selectedPetId?: string | null;
+  onSelectPet?: (petId: string) => void;
+  activeWing?: WingId;
+  onChangeWing?: (wing: WingId) => void;
+  sideBySide?: boolean;
+  decorateMode: boolean;
+  onToggleDecorate: (next?: boolean) => void;
+  onOpenSheet: (sheet: HouseSheetKind) => void;
+  onSelectSlot: (slot: RoomSlot) => void;
+  /** Called when the user taps a floor/object to move a hatched pet to another room. */
+  onMovePet: (targetRoom: RoomId, intent?: PetMoveIntent, petId?: string) => void;
+  onNotify: (text: string) => void;
+  onRevealGift?: (gift: HiddenGiftSummaryDTO) => void;
+  onHideGiftAt?: (room: RoomId, hotspotKey: string) => void;
+  onStateUpdate?: (state: RoomStateResponse) => void;
+  onMutation?: (res: MutationResponse) => void;
+  onAuthError?: (e: unknown) => boolean;
+  onQuickPour?: () => void;
+  armedTreatId?: string | null;
+  onCancelArmedTreat?: () => void;
+  scrollContainerRef: RefObject<HTMLDivElement | null>;
+  speech: { text: string; key: number; cta?: "shop" | "journey" | "decorate" } | null;
+  pops: StagePop[];
+  reactKey: number;
+  feedReactKey: number;
+  confettiKey: number;
+  hatching: boolean;
+  onPet: () => void;
+  onEvolutionSeen: () => Promise<void>;
+  onAction: (kind: ActionKind) => void;
 }
 
 export function IsometricRoomStage({
   room,
   duckRoom,
+  selectedPetId: selectedPetIdProp,
+  onSelectPet: onSelectPetProp,
+  activeWing: activeWingProp,
+  onChangeWing: onChangeWingProp,
+  sideBySide = false,
   decorateMode,
   onToggleDecorate,
   onOpenSheet,
   onSelectSlot,
   onMovePet,
   onNotify,
+  onRevealGift,
+  onHideGiftAt,
+  onStateUpdate,
+  onMutation,
+  onAuthError,
+  onQuickPour,
+  armedTreatId = null,
+  onCancelArmedTreat,
   scrollContainerRef,
   speech,
   pops,
@@ -416,25 +614,115 @@ export function IsometricRoomStage({
   onPet,
   onEvolutionSeen,
   onAction,
-}: Props) {
-  const { couple, bowl, countdown, latestPartnerNote, petMood, partners, currentPartner, quests } = room;
-  const stage = couple.petStage;
-  const isEgg = stage === "egg" && !hatching;
-  const effectiveDuckRoom: RoomId = isEgg || hatching ? "living" : duckRoom;
-  const petName = couple.petName?.trim() || (stage === "egg" ? "Egg" : "Duck");
+}: IsometricRoomStageProps) {
+  const {
+    couple,
+    house,
+    bowl,
+    countdown,
+    latestPartnerNote,
+    petMood,
+    partners,
+    currentPartner,
+    quests,
+    pets,
+    pantryTreats,
+    hiddenGifts,
+    catFlashback,
+    availableAdoptionCount,
+  } = room;
+
   const reducedMotion = usePrefersReducedMotion();
-  const showSuitcase = countdown.props.includes("suitcase");
   const now = useNow(10_000);
+  const showSuitcase = countdown.props.includes("suitcase");
+  const promptPending = Boolean(room.todayPrompt && !room.todayPrompt.yourAnswer);
+  const questCounts = useMemo(() => computeQuestCounts(quests), [quests]);
 
   const viewerIsYou = currentPartner.slug === "you";
   const otherPartner = viewerIsYou ? partners.partner : partners.you;
   const otherFirstName = otherPartner.name.split(/\s+/)[0] || otherPartner.name;
   const mineFed = viewerIsYou ? bowl.youFed : bowl.partnerFed;
   const otherFed = viewerIsYou ? bowl.partnerFed : bowl.youFed;
-  const promptPending = Boolean(room.todayPrompt && !room.todayPrompt.yourAnswer);
-  const questCounts = useMemo(() => computeQuestCounts(quests), [quests]);
 
-  // Subtle golden shimmer pulse on the moving EXP plate whenever EXP or level increases
+  // Fallback starter pet synthesis just in case a legacy test omits pets[]
+  const allPets: readonly PetDTO[] = useMemo(() => {
+    if (pets && pets.length > 0) return pets;
+    return [
+      {
+        id: "starter-duck",
+        species: "duck",
+        coat: "butter",
+        temperament: "bold",
+        name: couple.petName,
+        stage: couple.petStage,
+        level: couple.petLevel,
+        exp: couple.petExp,
+        expForNextLevel: couple.expForNextLevel,
+        isRadiant: couple.isRadiant,
+        room: duckRoom,
+        movedBy: couple.petRoomMovedBy,
+        movedAt: couple.petRoomMovedAt,
+        equippedHeadKey: null,
+        equippedNeckKey: null,
+        fullBowlsWithPet: house?.lifetimeFullBowls ?? 0,
+        pickedBySlug: null,
+        namedBySlug: null,
+        favoriteTreatDiscovered: false,
+        favoriteTreatDiscoveredBy: null,
+        isStarter: true,
+        eggWarmedBy: couple.eggWarmedBy,
+        unseenEvolution: couple.unseenEvolution,
+        adoptedAt: couple.tripStartDate,
+      },
+    ];
+  }, [pets, couple, duckRoom, house?.lifetimeFullBowls]);
+
+  const starterPet = useMemo(() => allPets.find((p) => p.isStarter) ?? allPets[0]!, [allPets]);
+
+  // Controlled/uncontrolled selected pet + wing state
+  const [internalSelectedId, setInternalSelectedId] = useState<string>(starterPet.id);
+  const selectedPetId =
+    selectedPetIdProp && allPets.some((p) => p.id === selectedPetIdProp)
+      ? selectedPetIdProp
+      : allPets.some((p) => p.id === internalSelectedId)
+        ? internalSelectedId
+        : starterPet.id;
+  const selectedPet = useMemo(
+    () => allPets.find((p) => p.id === selectedPetId) ?? starterPet,
+    [allPets, selectedPetId, starterPet],
+  );
+  const selectPet = useCallback(
+    (petId: string) => {
+      setInternalSelectedId(petId);
+      onSelectPetProp?.(petId);
+    },
+    [onSelectPetProp],
+  );
+
+  const [internalWing, setInternalWing] = useState<WingId>("cottage");
+  const activeWing: WingId = activeWingProp ?? internalWing;
+  const changeWing = useCallback(
+    (wing: WingId) => {
+      setInternalWing(wing);
+      onChangeWingProp?.(wing);
+    },
+    [onChangeWingProp],
+  );
+
+  const stage = couple.petStage;
+  const isStarterEgg = stage === "egg" && !hatching;
+  const selectedIsEgg = selectedPet.isStarter && selectedPet.stage === "egg" && !hatching;
+  const selectedName = petLabel(selectedPet);
+  const effectiveSelectedRoom: RoomId = selectedIsEgg ? "living" : selectedPet.room;
+
+  // Map itemKey -> RoomItemDTO for per-pet wearables
+  const roomItemsByKey = useMemo(() => {
+    const map = new Map<string, RoomItemDTO>();
+    for (const item of room.roomItems) map.set(item.itemKey, item);
+    return map;
+  }, [room.roomItems]);
+
+  // Subtle shimmer pulse on selected pet plate when starter EXP or level increases
   const prevProgressRef = useRef<{ level: number; exp: number }>({
     level: couple.petLevel,
     exp: couple.petExp,
@@ -448,10 +736,17 @@ export function IsometricRoomStage({
     prevProgressRef.current = { level: couple.petLevel, exp: couple.petExp };
   }, [couple.petLevel, couple.petExp]);
 
-  // Placed items grouped by floor
+  // Placed items grouped across ALL 6 rooms (30 slots!)
   const placedByRoom = useMemo(() => {
-    const map: Record<RoomId, PlacedEntry[]> = { living: [], loft: [], garden: [] };
-    for (const floorId of ["garden", "loft", "living"] as const) {
+    const map: Record<RoomId, PlacedEntry[]> = {
+      living: [],
+      loft: [],
+      garden: [],
+      courtyard: [],
+      kitchen: [],
+      observatory: [],
+    };
+    for (const floorId of ROOM_IDS) {
       const roomSlotList = slotsForRoom(floorId);
       for (const item of room.roomItems) {
         if (!item.unlocked) continue;
@@ -471,16 +766,26 @@ export function IsometricRoomStage({
       living: new Map(),
       loft: new Map(),
       garden: new Map(),
+      courtyard: new Map(),
+      kitchen: new Map(),
+      observatory: new Map(),
     };
-    for (const floorId of ["garden", "loft", "living"] as const) {
+    for (const floorId of ROOM_IDS) {
       for (const entry of placedByRoom[floorId]) map[floorId].set(entry.slotId, entry.item);
     }
     return map;
   }, [placedByRoom]);
 
   const obstaclesByRoom = useMemo<Record<RoomId, ObstacleEllipse[]>>(() => {
-    const map: Record<RoomId, ObstacleEllipse[]> = { living: [], loft: [], garden: [] };
-    for (const floorId of ["garden", "loft", "living"] as const) {
+    const map: Record<RoomId, ObstacleEllipse[]> = {
+      living: [],
+      loft: [],
+      garden: [],
+      courtyard: [],
+      kitchen: [],
+      observatory: [],
+    };
+    for (const floorId of ROOM_IDS) {
       for (const entry of placedByRoom[floorId]) {
         const o = decorObstacleFor(entry.item, floorId, entry.slotId);
         if (o) map[floorId].push(o);
@@ -489,11 +794,15 @@ export function IsometricRoomStage({
     return map;
   }, [placedByRoom]);
 
-  const allFurniture = useMemo(
-    () =>
-      (["garden", "loft", "living"] as const).flatMap((floorId) =>
-        placedByRoom[floorId].filter((e) => e.item.category === "furniture"),
+  const furnitureByWing = useMemo<Record<WingId, PlacedEntry[]>>(
+    () => ({
+      cottage: (["garden", "loft", "living"] as const).flatMap((r) =>
+        placedByRoom[r].filter((e) => e.item.category === "furniture"),
       ),
+      annex: (["observatory", "kitchen", "courtyard"] as const).flatMap((r) =>
+        placedByRoom[r].filter((e) => e.item.category === "furniture"),
+      ),
+    }),
     [placedByRoom],
   );
 
@@ -502,40 +811,39 @@ export function IsometricRoomStage({
     [placedByRoom.living],
   );
 
-  // Interactive decoration toggles (shared across the entire cottage)
+  // Interactive decoration toggles across both wings
   const [decorToggles, setDecorToggles] = useState<DecorToggleState>({
     lampOn: true,
     lanternOn: true,
     recordPlaying: false,
     fairyTwinkle: true,
+    moonLanternOn: true,
+    paperLanternsOn: true,
   });
 
-  // Stop looping vinyl music if paused, removed from all floors, or unmounted
   const hasRecordPlayerAnywhere = useMemo(
     () =>
-      allFurniture.some(
+      [...furnitureByWing.cottage, ...furnitureByWing.annex].some(
         (e) => e.item.category === "furniture" && e.item.itemKey === "decor_record_player",
       ),
-    [allFurniture],
+    [furnitureByWing],
   );
   useEffect(() => {
-    if (!decorToggles.recordPlaying || !hasRecordPlayerAnywhere) {
-      stopRecordPlayerMusic();
-    }
+    if (!decorToggles.recordPlaying || !hasRecordPlayerAnywhere) stopRecordPlayerMusic();
   }, [decorToggles.recordPlaying, hasRecordPlayerAnywhere]);
   useEffect(() => () => stopRecordPlayerMusic(), []);
 
   // Refs kept fresh for rAF & stable callbacks
   const roomRef = useRef(room);
   roomRef.current = room;
-  const duckRoomRef = useRef<RoomId>(effectiveDuckRoom);
-  duckRoomRef.current = effectiveDuckRoom;
-  const isEggRef = useRef(isEgg);
-  isEggRef.current = isEgg;
+  const allPetsRef = useRef(allPets);
+  allPetsRef.current = allPets;
+  const selectedPetIdRef = useRef(selectedPetId);
+  selectedPetIdRef.current = selectedPetId;
+  const isStarterEggRef = useRef(isStarterEgg);
+  isStarterEggRef.current = isStarterEgg;
   const hatchingRef = useRef(hatching);
   hatchingRef.current = hatching;
-  const stageRef = useRef(stage);
-  stageRef.current = stage;
   const reducedRef = useRef(reducedMotion);
   reducedRef.current = reducedMotion;
   const showSuitcaseRef = useRef(showSuitcase);
@@ -544,81 +852,431 @@ export function IsometricRoomStage({
   obstaclesByRoomRef.current = obstaclesByRoom;
   const decorateModeRef = useRef(decorateMode);
   decorateModeRef.current = decorateMode;
+  const activeWingRef = useRef(activeWing);
+  activeWingRef.current = activeWing;
+  const sideBySideRef = useRef(sideBySide);
+  sideBySideRef.current = sideBySide;
 
-  const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const cottagePlaneRef = useRef<HTMLDivElement | null>(null);
-  const duckOuterRef = useRef<HTMLDivElement | null>(null);
-  const expPlateRef = useRef<HTMLButtonElement | null>(null);
-  const expPlatePointerDownRef = useRef(false);
-  const expPlateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const bowlCarePipsRef = useRef<HTMLButtonElement | null>(null);
+  const wingWrapRefs = useRef<Record<WingId, HTMLDivElement | null>>({ cottage: null, annex: null });
+  const wingPlaneRefs = useRef<Record<WingId, HTMLDivElement | null>>({ cottage: null, annex: null });
+  const layoutCachesRef = useRef<Record<WingId, WingLayoutCache>>({
+    cottage: emptyLayoutCache(),
+    annex: emptyLayoutCache(),
+  });
+  const plateRef = useRef<HTMLButtonElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const bubbleTailRef = useRef<HTMLSpanElement | null>(null);
   const bowlBtnRef = useRef<HTMLButtonElement | null>(null);
+  const bowlCarePipsRef = useRef<HTMLButtonElement | null>(null);
   const bowlMenuRef = useRef<HTMLDivElement | null>(null);
-  const bowlMenuDismissedByOutsideRef = useRef(false);
-  const bowlDismissResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bowlMenuOpenRef = useRef(false);
-  const bowlPipsHiddenRef = useRef(false);
-  const [bowlPipsHiddenByDuck, setBowlPipsHiddenByDuck] = useState(false);
+  const bowlMenuDismissedRef = useRef(false);
+  const bowlDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const platePointerDownRef = useRef(false);
+  const plateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fadedBadgesRef = useRef<Set<HTMLElement>>(new Set());
+  const bowlPipsHiddenRef = useRef(false);
+  const [bowlPipsHiddenByPet, setBowlPipsHiddenByPet] = useState(false);
 
-  const layoutCacheRef = useRef<{
-    wrapW: number;
-    wrapH: number;
-    planeLeft: number;
-    planeTop: number;
-    planeW: number;
-    planeH: number;
-    badges: Array<{ id: string; rect: BoxRect; el: HTMLElement }>;
-    bowlPipsRect: BoxRect | null;
-    bowlRect: BoxRect | null;
-    bubbleW: number;
-    bubbleH: number;
-    expPlateW: number;
-    expPlateH: number;
-  }>({
-    wrapW: 0,
-    wrapH: 0,
-    planeLeft: 0,
-    planeTop: 0,
-    planeW: 0,
-    planeH: 0,
-    badges: [],
-    bowlPipsRect: null,
-    bowlRect: null,
-    bubbleW: 0,
-    bubbleH: 0,
-    expPlateW: 72,
-    expPlateH: 24,
+  // Multi-pet motion state stored in Maps (ZERO 60fps React re-renders!)
+  const motionsRef = useRef<Map<string, DuckMotionState>>(new Map());
+  const petRoomsRef = useRef<Map<string, RoomId>>(new Map());
+  const serverPetRoomsRef = useRef<Map<string, RoomId>>(new Map());
+  const transferPlansRef = useRef<Map<string, RoomTransferPlan>>(new Map());
+  const nextRoamAtRef = useRef<Map<string, number>>(new Map());
+  const lastPoiRef = useRef<Map<string, PoiId | null>>(new Map());
+  const walkCommandedRef = useRef<Map<string, boolean>>(new Map());
+  const dustAccumRef = useRef<Map<string, number>>(new Map());
+  const sparkleAccumRef = useRef<Map<string, number>>(new Map());
+  const petDomRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const petRefObjsRef = useRef<Map<string, RefObject<HTMLDivElement | null>>>(new Map());
+  const getPetRefObj = useCallback((petId: string): RefObject<HTMLDivElement | null> => {
+    let refObj = petRefObjsRef.current.get(petId);
+    if (!refObj) {
+      refObj = {
+        get current() {
+          return petDomRefs.current.get(petId) ?? null;
+        },
+        set current(node: HTMLDivElement | null) {
+          petDomRefs.current.set(petId, node);
+        },
+      };
+      petRefObjsRef.current.set(petId, refObj);
+    }
+    return refObj;
+  }, []);
+  const lastPetPointerUpAtRef = useRef<number>(0);
+  const pendingArrivalRef = useRef<{ petId: string; room: RoomId; intent: PetMoveIntent } | null>(null);
+  const eatTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const munchIntervalsRef = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
+  const treatEatTargetRef = useRef<Map<string, { pos: Point; treatId?: string | null; label?: string }>>(new Map());
+  const splashIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const nextPairSceneAtRef = useRef<number>(Date.now() + PAIR_SCENE_INTERVAL_MIN_MS);
+  const lastSepAtRef = useRef<number>(0);
+
+  // Seed initial motion states for any newly adopted pets (deterministic staggered spots so zero overlap)
+  const [petVisualUi, setPetVisualUi] = useState<Record<string, PetVisualUi>>(() => {
+    const out: Record<string, PetVisualUi> = {};
+    allPets.forEach((pet, idx) => {
+      const r: RoomId = pet.isStarter && pet.stage === "egg" ? "living" : pet.room;
+      const base = roomHomePoint(r);
+      const offsetX = idx === 0 ? 0 : (idx % 2 === 0 ? -1 : 1) * (5 + (idx % 3) * 2.5);
+      const startPos = clampToRoomFloor({ x: base.x + offsetX, y: base.y }, r);
+      const st = createInitialDuckState(startPos);
+      motionsRef.current.set(pet.id, st);
+      petRoomsRef.current.set(pet.id, r);
+      serverPetRoomsRef.current.set(pet.id, r);
+      nextRoamAtRef.current.set(pet.id, Date.now() + 2600 + idx * 1400);
+      out[pet.id] = toVisualUi(st, r);
+    });
+    return out;
+  });
+  const petVisualUiRef = useRef<Record<string, PetVisualUi>>(petVisualUi);
+  petVisualUiRef.current = petVisualUi;
+
+  // Ensure newly adopted pets appearing after poll/reveal get seeded immediately
+  useEffect(() => {
+    const changed: Record<string, PetVisualUi> = {};
+    let hasNew = false;
+    for (const pet of allPets) {
+      if (!motionsRef.current.has(pet.id)) {
+        const r: RoomId = pet.isStarter && pet.stage === "egg" ? "living" : pet.room;
+        const base = roomHomePoint(r);
+        const startPos = clampToRoomFloor({ x: base.x + (Math.random() - 0.5) * 10, y: base.y }, r, obstaclesByRoomRef.current[r]);
+        const st = createInitialDuckState(startPos);
+        motionsRef.current.set(pet.id, st);
+        petRoomsRef.current.set(pet.id, r);
+        serverPetRoomsRef.current.set(pet.id, r);
+        nextRoamAtRef.current.set(pet.id, Date.now() + 2500 + Math.random() * 2500);
+        changed[pet.id] = toVisualUi(st, r);
+        hasNew = true;
+      }
+    }
+    if (hasNew) {
+      setPetVisualUi((prev) => ({ ...prev, ...changed }));
+    }
+  }, [allPets]);
+
+  // Visual reaction states
+  const [petHappy, setPetHappy] = useState<Record<string, boolean>>({});
+  const [petHopKeys, setPetHopKeys] = useState<Record<string, number>>({});
+  const [petHearts, setPetHearts] = useState<Record<string, Heart[]>>({});
+  const petHappyTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const [localSpeech, setLocalSpeech] = useState<StageSpeechInput | null>(null);
+  const [bowlMenuOpen, setBowlMenuOpen] = useState(false);
+  bowlMenuOpenRef.current = bowlMenuOpen;
+  const [bowlMenuPos, setBowlMenuPos] = useState<{ leftPx: number; bottomPx: number; tailLeftPx: number }>({
+    leftPx: 14,
+    bottomPx: 120,
+    tailLeftPx: 50,
   });
 
-  // Motion ref drives rAF directly (ZERO 60fps React re-renders!)
-  const motionRef = useRef<DuckMotionState>(createInitialDuckState(roomHomePoint(effectiveDuckRoom)));
-  const [motionUi, setMotionUi] = useState<DuckVisualUi>(() => toVisualUi(motionRef.current));
-  const motionUiRef = useRef<DuckVisualUi>(motionUi);
-  motionUiRef.current = motionUi;
+  // Hold-to-pour ring state (1F bowl)
+  const [holdPourPct, setHoldPourPct] = useState<number>(0);
+  const holdPourTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdPourRafRef = useRef<number | null>(null);
+  const holdPourStartRef = useRef<number | null>(null);
+  const holdPourFiredRef = useRef<boolean>(false);
 
-  const prevDuckRoomRef = useRef<RoomId>(effectiveDuckRoom);
-  const pendingArrivalRef = useRef<{ room: RoomId; intent: PetMoveIntent } | null>(null);
-  const nextRoamAtRef = useRef<number>(Date.now() + 4200);
-  const lastPoiRef = useRef<PoiId | null>(effectiveDuckRoom === "garden" ? "deck" : "rug");
-  const walkIsCommandedRef = useRef<boolean>(false);
-  const dustAccumRef = useRef<number>(0);
-  const sparkleAccumRef = useRef<number>(0);
-  const eatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const munchIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const splashIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const treatEatPosRef = useRef<Point | null>(null);
+  // Drag-to-toss treat state (supports ANY floor across BOTH wings!)
+  const [dragTreat, setDragTreat] = useState<{ wing: WingId; room: RoomId; pos: Point; treatId: string | null } | null>(null);
+  const dragTreatRef = useRef<{ wing: WingId; room: RoomId; pos: Point; treatId: string | null } | null>(null);
+  dragTreatRef.current = dragTreat;
+  const [tossedTreat, setTossedTreat] = useState<{ id: number; wing: WingId; x: number; y: number } | null>(null);
+  const bowlDragRef = useRef<{ id: number; startX: number; startY: number; dragging: boolean } | null>(null);
+
+  // Discoveries & particles
+  const [discovered, setDiscovered] = useState<Record<string, boolean>>({});
+  const markDiscovered = useCallback((id: string) => {
+    setDiscovered((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+  const [jiggleKeys, setJiggleKeys] = useState<Record<string, number>>({});
+  const [roomHearts, setRoomHearts] = useState<RoomParticle[]>([]);
+  const [dust, setDust] = useState<RoomParticle[]>([]);
+  const [ripples, setRipples] = useState<RoomParticle[]>([]);
+  const [snowBurst, setSnowBurst] = useState<SnowBurst | null>(null);
+  const [leaves, setLeaves] = useState<RoomParticle[]>([]);
+  const [crumbs, setCrumbs] = useState<RoomParticle[]>([]);
+  const [steams, setSteams] = useState<RoomParticle[]>([]);
+  const [zoomSparkles, setZoomSparkles] = useState<RoomParticle[]>([]);
+  const [embers, setEmbers] = useState<Array<{ id: number; x: number; dx: number }>>([]);
+  const [sunPulseKey, setSunPulseKey] = useState(0);
+  const [sunMotes, setSunMotes] = useState<RoomParticle[]>([]);
+  const [splashes, setSplashes] = useState<RoomParticle[]>([]);
+  const [starSparkles, setStarSparkles] = useState<RoomParticle[]>([]);
+  const [arrivalPuffs, setArrivalPuffs] = useState<RoomParticle[]>([]);
+  const [revealingGiftId, setRevealingGiftId] = useState<string | null>(null);
+
   const lastHandledFeedKeyRef = useRef<number>(feedReactKey);
   const lastHandledReactKeyRef = useRef<number>(reactKey);
   const lastHandledConfettiKeyRef = useRef<number>(confettiKey);
   const [activeConfettiKey, setActiveConfettiKey] = useState(0);
 
-  /** Updates cached container, plane, badge, bubble, and EXP plate geometry (never called per walk tick!). */
-  const measureLayoutCache = useCallback(() => {
-    const wrap = wrapperRef.current;
-    const plane = cottagePlaneRef.current;
+  // Gesture refs for pet tap/rub/long-press & floor tap/long-press/swipe
+  const tapCountRef = useRef<Map<string, number>>(new Map());
+  const petPointerRef = useRef<{
+    petId: string;
+    id: number;
+    x: number;
+    y: number;
+    lastX: number;
+    lastDir: number;
+    travel: number;
+    reversals: number;
+    triggeredRub: boolean;
+    triggeredLong: boolean;
+  } | null>(null);
+  const petLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPetTapRef = useRef<{ petId: string; at: number }>({ petId: "", at: 0 });
+
+  const floorDownRef = useRef<{
+    wing: WingId;
+    id: number;
+    clientX: number;
+    clientY: number;
+    downAt: number;
+    triggeredLongPress: boolean;
+  } | null>(null);
+  const floorLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+
+  const bumpJiggle = useCallback((id: string) => {
+    setJiggleKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+  }, []);
+
+  const sayLocal = useCallback((text: string, cta?: SpeechCta) => {
+    setLocalSpeech({ text, key: Date.now() + Math.random(), cta });
+  }, []);
+
+  const triggerPetHappy = useCallback((petId: string, ms: number) => {
+    setPetHappy((prev) => ({ ...prev, [petId]: true }));
+    setPetHopKeys((prev) => ({ ...prev, [petId]: (prev[petId] ?? 0) + 1 }));
+    const prevTimer = petHappyTimersRef.current.get(petId);
+    if (prevTimer) clearTimeout(prevTimer);
+    petHappyTimersRef.current.set(
+      petId,
+      setTimeout(() => {
+        setPetHappy((prev) => ({ ...prev, [petId]: false }));
+      }, ms),
+    );
+  }, []);
+
+  const spawnPetHearts = useCallback((petId: string, count: number) => {
+    const pet = allPetsRef.current.find((p) => p.id === petId);
+    const cur = motionsRef.current.get(petId);
+    const head = pet ? petHeadCenterPct(pet.species, pet.stage, "happy") : { x: 50, y: 20 };
+    const baseX = cur?.facing === "right" ? 100 - head.x : head.x;
+    const baseY = Math.max(8, head.y - 6);
+    const nowTs = Date.now();
+    const added: Heart[] = Array.from({ length: count }, (_, i) => ({
+      id: nowTs + i + Math.random(),
+      drift: (Math.random() - 0.5) * 44,
+      x: baseX + (Math.random() - 0.5) * 26,
+      y: baseY + (Math.random() - 0.5) * 12,
+    }));
+    setPetHearts((prev) => ({ ...prev, [petId]: [...(prev[petId] ?? []).slice(-8), ...added] }));
+    setTimeout(() => {
+      const ids = new Set(added.map((a) => a.id));
+      setPetHearts((prev) => ({ ...prev, [petId]: (prev[petId] ?? []).filter((h) => !ids.has(h.id)) }));
+    }, 1150);
+  }, []);
+
+  const pushParticles = useCallback(
+    (
+      setter: React.Dispatch<React.SetStateAction<RoomParticle[]>>,
+      added: RoomParticle[],
+      cap: number,
+      ttlMs: number,
+    ) => {
+      setter((prev) => [...prev.slice(-cap), ...added]);
+      setTimeout(() => {
+        const ids = new Set(added.map((a) => a.id));
+        setter((prev) => prev.filter((item) => !ids.has(item.id)));
+      }, ttlMs);
+    },
+    [],
+  );
+
+  const spawnRoomHearts = useCallback(
+    (wing: WingId, x: number, y: number, count = 3) => {
+      const t = Date.now();
+      pushParticles(
+        setRoomHearts,
+        Array.from({ length: count }, (_, i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: x + (Math.random() - 0.5) * 4.5,
+          y: y + (Math.random() - 0.5) * 1.2,
+          dx: (Math.random() - 0.5) * 28,
+        })),
+        10,
+        1150,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnCrumbs = useCallback(
+    (wing: WingId, origin?: Point) => {
+      const colors = ["#F4C95D", "#D9B382", "#FFF9E6", "#E67E5A"];
+      const ox = origin?.x ?? BOWL_ANCHOR.x;
+      const oy = origin?.y ?? BOWL_ANCHOR.bottom - 1.5;
+      const t = Date.now();
+      pushParticles(
+        setCrumbs,
+        Array.from({ length: 6 }, (_, i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: ox + (Math.random() - 0.5) * 4.5,
+          y: oy,
+          dx: (Math.random() - 0.5) * 28,
+          color: colors[i % colors.length]!,
+        })),
+        16,
+        700,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnSteam = useCallback(
+    (wing: WingId, x: number, y: number) => {
+      const t = Date.now();
+      pushParticles(
+        setSteams,
+        [0, 1, 2].map((i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: x + (i - 1) * 1.4,
+          y: y - 2.0,
+          dx: (i - 1) * 5,
+          delay: i * 160,
+        })),
+        10,
+        1300,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnLeavesAt = useCallback(
+    (wing: WingId, originX: number, originY: number) => {
+      const palette = ["#7FA37C", "#A8C3A4", "#5F855C"];
+      const t = Date.now();
+      pushParticles(
+        setLeaves,
+        Array.from({ length: 8 }, (_, i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: originX + (Math.random() - 0.5) * 8,
+          y: originY + (Math.random() - 0.5) * 3,
+          dx: (Math.random() - 0.5) * 34,
+          delay: i * 65,
+          color: palette[i % palette.length]!,
+        })),
+        16,
+        1550,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnSunMotes = useCallback(
+    (wing: WingId, originX: number, originY: number) => {
+      const t = Date.now();
+      pushParticles(
+        setSunMotes,
+        Array.from({ length: 12 }, (_, i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: originX - 8 + Math.random() * 16,
+          y: originY - 4 + Math.random() * 8,
+          dx: -12 - Math.random() * 20,
+          dy: 14 + Math.random() * 22,
+          delay: i * 80,
+        })),
+        18,
+        2300,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnSplashes = useCallback(
+    (wing: WingId = "cottage", x = POND_CENTER.x, y = POND_CENTER.y - 0.8) => {
+      const t = Date.now();
+      pushParticles(
+        setSplashes,
+        Array.from({ length: 7 }, (_, i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: x + (Math.random() - 0.5) * 6,
+          y: y + (Math.random() - 0.5) * 1.1,
+          dx: (i - 3) * 8 + (Math.random() - 0.5) * 6,
+        })),
+        16,
+        760,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnStarSparkles = useCallback(
+    (wing: WingId, originX: number, originY: number) => {
+      const t = Date.now();
+      pushParticles(
+        setStarSparkles,
+        Array.from({ length: 9 }, (_, i) => ({
+          id: t + i + Math.random(),
+          wing,
+          x: originX + (Math.random() - 0.5) * 12,
+          y: originY + (Math.random() - 0.5) * 7,
+          delay: i * 95,
+        })),
+        16,
+        1500,
+      );
+    },
+    [pushParticles],
+  );
+
+  const spawnArrivalPuff = useCallback(
+    (wing: WingId, x: number, y: number) => {
+      pushParticles(setArrivalPuffs, [{ id: Date.now() + Math.random(), wing, x, y }], 6, 750);
+    },
+    [pushParticles],
+  );
+
+  const spawnSnow = useCallback(() => {
+    const id = Date.now() + Math.random();
+    const flakes = Array.from({ length: 20 }, (_, i) => ({
+      x: 16 + ((i * 19) % 54),
+      dx: -10 + (i % 5) * 5,
+      delay: (i % 8) * 85,
+      size: i % 3 === 0 ? 5 : 4,
+    }));
+    setSnowBurst({ id, flakes });
+    setTimeout(() => setSnowBurst((cur) => (cur?.id === id ? null : cur)), 2400);
+  }, []);
+
+  const spawnEmbers = useCallback(() => {
+    const t = Date.now();
+    const added = Array.from({ length: 5 }, (_, i) => ({
+      id: t + i + Math.random(),
+      x: 30 + Math.random() * 40,
+      dx: (Math.random() - 0.5) * 26,
+    }));
+    setEmbers((prev) => [...prev.slice(-10), ...added]);
+    setTimeout(() => {
+      const ids = new Set(added.map((a) => a.id));
+      setEmbers((prev) => prev.filter((item) => !ids.has(item.id)));
+    }, 950);
+  }, []);
+
+  // Measure layout cache for a wing (ZERO getBoundingClientRect inside rAF ticks!)
+  const measureWingLayout = useCallback((wing: WingId) => {
+    const wrap = wingWrapRefs.current[wing];
+    const plane = wingPlaneRefs.current[wing];
     if (!wrap || !plane) return;
     const wRect = wrap.getBoundingClientRect();
     const pRect = plane.getBoundingClientRect();
@@ -631,29 +1289,32 @@ export function IsometricRoomStage({
       bottom: r.bottom - wRect.top,
     });
 
-    const badgeSelectors: Array<{ id: string; selector: string }> = [
-      { id: "leftClock", selector: '[data-window-clock="left"]' },
-      { id: "rightClock", selector: '[data-window-clock="right"]' },
-      { id: "calendar", selector: '[data-calendar-badge="true"]' },
-      { id: "envelope", selector: '[data-prompt-envelope="true"]' },
-    ];
     const badges: Array<{ id: string; rect: BoxRect; el: HTMLElement }> = [];
-    for (const { id, selector } of badgeSelectors) {
-      const el = plane.querySelector<HTMLElement>(selector);
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      badges.push({ id, rect: toRel(r), el });
+    if (wing === "cottage") {
+      const selectors = [
+        { id: "leftClock", selector: '[data-window-clock="left"]' },
+        { id: "rightClock", selector: '[data-window-clock="right"]' },
+        { id: "calendar", selector: '[data-calendar-badge="true"]' },
+        { id: "envelope", selector: '[data-prompt-envelope="true"]' },
+      ];
+      for (const { id, selector } of selectors) {
+        const el = plane.querySelector<HTMLElement>(selector);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) badges.push({ id, rect: toRel(r), el });
+      }
     }
 
-    const pipsEl = bowlCarePipsRef.current;
+    const pipsEl = wing === "cottage" ? bowlCarePipsRef.current : null;
     const pipsRect = pipsEl ? toRel(pipsEl.getBoundingClientRect()) : null;
-    const bowlEl = bowlBtnRef.current;
+    const bowlEl = wing === "cottage" ? bowlBtnRef.current : null;
     const bowlRect = bowlEl ? toRel(bowlEl.getBoundingClientRect()) : null;
-    const bEl = bubbleRef.current;
-    const plateEl = expPlateRef.current;
+    const prev = layoutCachesRef.current[wing];
+    const selWing = wingForRoom(petRoomsRef.current.get(selectedPetIdRef.current) ?? "living");
+    const bEl = selWing === wing ? bubbleRef.current : null;
+    const pEl = selWing === wing ? plateRef.current : null;
 
-    layoutCacheRef.current = {
+    layoutCachesRef.current[wing] = {
       wrapW: wRect.width,
       wrapH: wRect.height,
       planeLeft: pRect.left - wRect.left,
@@ -663,22 +1324,32 @@ export function IsometricRoomStage({
       badges,
       bowlPipsRect: pipsRect && pipsRect.right > pipsRect.left ? pipsRect : null,
       bowlRect: bowlRect && bowlRect.right > bowlRect.left ? bowlRect : null,
-      bubbleW: bEl ? bEl.offsetWidth : layoutCacheRef.current.bubbleW,
-      bubbleH: bEl ? bEl.offsetHeight : layoutCacheRef.current.bubbleH,
-      expPlateW: plateEl && plateEl.offsetWidth > 0 ? plateEl.offsetWidth : layoutCacheRef.current.expPlateW,
-      expPlateH: plateEl && plateEl.offsetHeight > 0 ? plateEl.offsetHeight : layoutCacheRef.current.expPlateH,
+      bubbleW: bEl && bEl.offsetWidth > 0 ? bEl.offsetWidth : prev.bubbleW,
+      bubbleH: bEl && bEl.offsetHeight > 0 ? bEl.offsetHeight : prev.bubbleH,
+      plateW: pEl && pEl.offsetWidth > 0 ? pEl.offsetWidth : prev.plateW,
+      plateH: pEl && pEl.offsetHeight > 0 ? pEl.offsetHeight : prev.plateH,
     };
   }, []);
 
-  /** Syncs duck, EXP plate (zIndex 1035), bowl care pips proximity fade, and clamped speech bubble purely from cached geometry (ZERO per-frame reflow!). */
-  const syncDuckDomPosition = useCallback(
-    (pos: Point, napping: boolean, swimming: boolean, climbing: boolean, activity?: DuckActivity) => {
-      const act = activity ?? motionUiRef.current.activity;
-      const el = duckOuterRef.current;
-      const st = hatchingRef.current ? "egg" : stageRef.current;
-      const a = duckAnchorAt(st, pos.x, pos.y);
+  // Direct DOM positioning of every pet + selected pet plate + clamped speech bubble (ZERO 60fps reflow!)
+  const syncAllPetDom = useCallback(() => {
+    const petsList = allPetsRef.current;
+    const selId = selectedPetIdRef.current;
+    let anyNearBowl = false;
+
+    for (const pet of petsList) {
+      const m = motionsRef.current.get(pet.id);
+      const r = petRoomsRef.current.get(pet.id) ?? pet.room;
+      const el = petDomRefs.current.get(pet.id);
+      if (!m) continue;
+      const petIsEgg = pet.isStarter && (pet.stage === "egg" || hatchingRef.current);
+      const st = pet.isStarter && hatchingRef.current ? "egg" : pet.stage;
+      const a = petAnchorAt(pet.species, st, m.pos.x, m.pos.y);
       const heightPct = a.size * COTTAGE_WH_RATIO;
-      const tuckedInAlcove = isInStairAlcove(pos, climbing);
+      const napping = r === "living" && m.activity === "napping" && m.inBed;
+      const swimming = r === "garden" && m.activity === "swimming" && m.inPond;
+      const wing = wingForRoom(r);
+      const tuckedInAlcove = isInStairAlcove(m.pos, m.isClimbing, wing);
 
       if (el) {
         el.style.left = `${a.x - a.size / 2}%`;
@@ -687,574 +1358,324 @@ export function IsometricRoomStage({
         el.style.opacity = tuckedInAlcove ? "0.38" : "1";
         el.style.zIndex = String(
           napping
-            ? depthZ(77.6) // tucked behind bed-front-rim (782)
+            ? depthZ(77.6)
             : swimming
-              ? depthZ(35.8) // above pond water & floatie
+              ? depthZ(35.8)
               : tuckedInAlcove
-                ? 50 // behind wall plaster & stairs during hidden alcove climb
-                : depthZ(pos.y),
+                ? 50
+                : depthZ(m.pos.y) + (pet.id === selId ? 1 : 0),
         );
       }
 
-      // Immediately hide/fade 1F bowl care pips when bowl menu is open or duck approaches/stands at bowl (0px² overlap!)
-      const hidePipsForDuck = isDuckNearBowl(duckRoomRef.current, act, pos);
-      const hidePips =
-        isEggRef.current ||
-        hatchingRef.current ||
-        decorateModeRef.current ||
-        bowlMenuOpenRef.current ||
-        hidePipsForDuck;
-      const pipsEl = bowlCarePipsRef.current;
-      if (pipsEl) {
-        pipsEl.style.opacity = hidePips ? "0" : "";
-        pipsEl.style.pointerEvents = hidePips ? "none" : "";
-      }
-      if (bowlPipsHiddenRef.current !== hidePipsForDuck) {
-        bowlPipsHiddenRef.current = hidePipsForDuck;
-        setBowlPipsHiddenByDuck(hidePipsForDuck);
+      if (!petIsEgg && isDuckNearBowl(r, m.activity, m.pos)) {
+        anyNearBowl = true;
       }
 
-      const cache = layoutCacheRef.current;
-      if (cache.wrapW <= 0 || cache.wrapH <= 0 || cache.planeW <= 0 || cache.planeH <= 0) {
-        return;
-      }
+      // Position selected pet's floating plate & speech bubble in its owning wing
+      if (pet.id === selId) {
+        const cache = layoutCachesRef.current[wing];
+        if (cache.wrapW <= 0 || cache.planeW <= 0) continue;
+        const centerX = cache.planeLeft + (m.pos.x / 100) * cache.planeW;
+        const boxTopY = cache.planeTop + ((a.bottom - heightPct * (1 - a.padBottom)) / 100) * cache.planeH;
+        const boxH = (heightPct / 100) * cache.planeH;
+        const boxBottomY = boxTopY + boxH;
 
-      const duckCenterX = cache.planeLeft + (pos.x / 100) * cache.planeW;
-      const duckBoxTopY =
-        cache.planeTop + ((a.bottom - heightPct * (1 - a.padBottom)) / 100) * cache.planeH;
-      const duckBoxH = (heightPct / 100) * cache.planeH;
-      const duckBoxBottomY = duckBoxTopY + duckBoxH;
-
-      // Top-level EXP plate positioned directly in wrapper coordinates (zIndex 1035, never behind furniture!)
-      const showExpPlate =
-        !isEggRef.current &&
-        !hatchingRef.current &&
-        !decorateModeRef.current &&
-        !climbing &&
-        !napping &&
-        !swimming;
-      const plateW = cache.expPlateW || 72;
-      const plateH = cache.expPlateH || 24;
-      let plateLeft = Math.max(6, Math.min(cache.wrapW - plateW - 6, duckCenterX - plateW / 2));
-      const plateTop = Math.max(8, Math.min(cache.wrapH - plateH - 4, duckBoxBottomY + duckBoxH * 0.005));
-      // Keep the entire 1F double food bowl tappable when the duck stands beside it.
-      if (duckRoomRef.current === "living" && cache.bowlRect) {
-        const br = cache.bowlRect;
-        const overlapsY = plateTop < br.bottom + 2 && plateTop + plateH > br.top - 2;
-        const overlapsX = plateLeft < br.right + 4 && plateLeft + plateW > br.left - 2;
-        if (overlapsX && overlapsY) {
-          plateLeft = Math.max(6, Math.min(cache.wrapW - plateW - 6, br.right + 4));
-        }
-      }
-      const plateEl = expPlateRef.current;
-      if (plateEl && showExpPlate) {
-        plateEl.style.left = `${plateLeft}px`;
-        plateEl.style.top = `${plateTop}px`;
-      }
-
-      // Speech bubble collision avoidance across all 1F diegetic badges using cached rects only
-      const bEl = bubbleRef.current;
-      if (bEl && !decorateModeRef.current) {
-        const bw = cache.bubbleW || Math.min(210, cache.wrapW * 0.56);
-        const bh = cache.bubbleH || 26;
-        const duckClearBottomY = showExpPlate ? plateTop + plateH : duckBoxBottomY;
-        const obstacles: SpeechBubbleObstacle[] = cache.badges.map((b) => ({
-          id: b.id,
-          rect: b.rect,
-          isBadge: true,
-        }));
-        if (showExpPlate) {
-          obstacles.push({
-            id: "expPlate",
-            rect: {
-              left: plateLeft,
-              top: plateTop,
-              right: plateLeft + plateW,
-              bottom: plateTop + plateH,
-            },
-            isBadge: false,
-          });
-        }
-        // Keep the bubble off the duck's own head/body too.
-        const bodyHalfW = (a.size / 100) * cache.planeW * 0.28;
-        obstacles.push({
-          id: "duckBody",
-          rect: {
-            left: duckCenterX - bodyHalfW,
-            top: duckBoxTopY + duckBoxH * 0.14,
-            right: duckCenterX + bodyHalfW,
-            bottom: duckBoxBottomY,
-          },
-          isBadge: false,
-        });
-        if (!hidePips && cache.bowlPipsRect) {
-          obstacles.push({
-            id: "bowlCarePips",
-            rect: cache.bowlPipsRect,
-            isBadge: false,
-          });
-        }
-
-        const placement = computeSpeechBubblePlacement({
-          wrapW: cache.wrapW,
-          wrapH: cache.wrapH,
-          duckCenterX,
-          duckTopY: duckBoxTopY,
-          duckClearBottomY,
-          bubbleW: bw,
-          bubbleH: bh,
-          obstacles,
-        });
-
-        bEl.style.left = `${placement.left}px`;
-        bEl.style.top = `${placement.top}px`;
-        bEl.dataset.tailSide = placement.tailSide;
-
-        const tailEl = bubbleTailRef.current;
-        if (tailEl) {
-          tailEl.style.left = `${placement.tailLeft}px`;
-          if (placement.tailSide === "top") {
-            tailEl.style.top = "-5px";
-            tailEl.style.bottom = "";
-            tailEl.style.borderTopWidth = "1.5px";
-            tailEl.style.borderLeftWidth = "1.5px";
-            tailEl.style.borderRightWidth = "0px";
-            tailEl.style.borderBottomWidth = "0px";
-          } else {
-            tailEl.style.bottom = "-5px";
-            tailEl.style.top = "";
-            tailEl.style.borderRightWidth = "1.5px";
-            tailEl.style.borderBottomWidth = "1.5px";
-            tailEl.style.borderLeftWidth = "0px";
-            tailEl.style.borderTopWidth = "0px";
+        const showPlate =
+          !petIsEgg &&
+          !decorateModeRef.current &&
+          !m.isClimbing &&
+          !napping &&
+          !swimming;
+        const plateW = cache.plateW || 86;
+        const plateH = cache.plateH || 24;
+        let plateLeft = Math.max(6, Math.min(cache.wrapW - plateW - 6, centerX - plateW / 2));
+        const plateTop = Math.max(8, Math.min(cache.wrapH - plateH - 4, boxBottomY + boxH * 0.01));
+        if (r === "living" && cache.bowlRect) {
+          const br = cache.bowlRect;
+          if (plateTop < br.bottom + 2 && plateTop + plateH > br.top - 2 && plateLeft < br.right + 4 && plateLeft + plateW > br.left - 2) {
+            plateLeft = Math.max(6, Math.min(cache.wrapW - plateW - 6, br.right + 4));
           }
         }
+        const plateEl = plateRef.current;
+        if (plateEl && showPlate) {
+          plateEl.style.left = `${plateLeft}px`;
+          plateEl.style.top = `${plateTop}px`;
+        }
 
-        // Last-resort gentle fade ONLY while a badge is actually covered by an extreme message.
-        const occludedSet = new Set(placement.occludedBadgeIds);
-        const nextFaded = new Set<HTMLElement>();
-        for (const badge of cache.badges) {
-          if (occludedSet.has(badge.id)) {
-            nextFaded.add(badge.el);
-            if (badge.el.style.opacity !== "0.15") {
-              badge.el.style.opacity = "0.15";
+        const bEl = bubbleRef.current;
+        if (bEl && !decorateModeRef.current) {
+          const bw = cache.bubbleW || Math.min(210, cache.wrapW * 0.56);
+          const bh = cache.bubbleH || 26;
+          const clearBottomY = showPlate ? plateTop + plateH : boxBottomY;
+          const obstacles: SpeechBubbleObstacle[] = cache.badges.map((b) => ({
+            id: b.id,
+            rect: b.rect,
+            isBadge: true,
+          }));
+          if (showPlate) {
+            obstacles.push({
+              id: "petPlate",
+              rect: { left: plateLeft, top: plateTop, right: plateLeft + plateW, bottom: plateTop + plateH },
+              isBadge: false,
+            });
+          }
+          const bodyHalfW = (a.size / 100) * cache.planeW * 0.28;
+          obstacles.push({
+            id: "petBody",
+            rect: { left: centerX - bodyHalfW, top: boxTopY + boxH * 0.14, right: centerX + bodyHalfW, bottom: boxBottomY },
+            isBadge: false,
+          });
+          if (wing === "cottage" && !anyNearBowl && !bowlMenuOpenRef.current && cache.bowlPipsRect) {
+            obstacles.push({ id: "bowlCarePips", rect: cache.bowlPipsRect, isBadge: false });
+          }
+
+          const placement = computeSpeechBubblePlacement({
+            wrapW: cache.wrapW,
+            wrapH: cache.wrapH,
+            duckCenterX: centerX,
+            duckTopY: boxTopY,
+            duckClearBottomY: clearBottomY,
+            bubbleW: bw,
+            bubbleH: bh,
+            obstacles,
+          });
+          bEl.style.left = `${placement.left}px`;
+          bEl.style.top = `${placement.top}px`;
+          bEl.dataset.tailSide = placement.tailSide;
+
+          const tailEl = bubbleTailRef.current;
+          if (tailEl) {
+            tailEl.style.left = `${placement.tailLeft}px`;
+            if (placement.tailSide === "top") {
+              tailEl.style.top = "-5px";
+              tailEl.style.bottom = "";
+              tailEl.style.borderTopWidth = "1.5px";
+              tailEl.style.borderLeftWidth = "1.5px";
+              tailEl.style.borderRightWidth = "0px";
+              tailEl.style.borderBottomWidth = "0px";
+            } else {
+              tailEl.style.bottom = "-5px";
+              tailEl.style.top = "";
+              tailEl.style.borderRightWidth = "1.5px";
+              tailEl.style.borderBottomWidth = "1.5px";
+              tailEl.style.borderLeftWidth = "0px";
+              tailEl.style.borderTopWidth = "0px";
             }
           }
-        }
-        for (const prevEl of fadedBadgesRef.current) {
-          if (!nextFaded.has(prevEl)) {
-            prevEl.style.opacity = "";
+
+          const occludedSet = new Set(placement.occludedBadgeIds);
+          const nextFaded = new Set<HTMLElement>();
+          for (const badge of cache.badges) {
+            if (occludedSet.has(badge.id)) {
+              nextFaded.add(badge.el);
+              if (badge.el.style.opacity !== "0.15") badge.el.style.opacity = "0.15";
+            }
           }
+          for (const prevEl of fadedBadgesRef.current) {
+            if (!nextFaded.has(prevEl)) prevEl.style.opacity = "";
+          }
+          fadedBadgesRef.current = nextFaded;
         }
-        fadedBadgesRef.current = nextFaded;
-      } else if (fadedBadgesRef.current.size > 0) {
-        for (const prevEl of fadedBadgesRef.current) {
-          prevEl.style.opacity = "";
-        }
-        fadedBadgesRef.current = new Set();
       }
+    }
+
+    const hidePips =
+      isStarterEggRef.current ||
+      hatchingRef.current ||
+      decorateModeRef.current ||
+      bowlMenuOpenRef.current ||
+      anyNearBowl;
+    const pipsEl = bowlCarePipsRef.current;
+    if (pipsEl) {
+      pipsEl.style.opacity = hidePips ? "0" : "";
+      pipsEl.style.pointerEvents = hidePips ? "none" : "";
+    }
+    if (bowlPipsHiddenRef.current !== anyNearBowl) {
+      bowlPipsHiddenRef.current = anyNearBowl;
+      setBowlPipsHiddenByPet(anyNearBowl);
+    }
+  }, []);
+
+  const commitPetUi = useCallback(
+    (petId: string, state: DuckMotionState, visualRoom: RoomId) => {
+      const ui = toVisualUi(state, visualRoom);
+      if (!sameVisualUi(petVisualUiRef.current[petId], ui)) {
+        const next = { ...petVisualUiRef.current, [petId]: ui };
+        petVisualUiRef.current = next;
+        setPetVisualUi(next);
+      }
+      syncAllPetDom();
     },
-    [],
+    [syncAllPetDom],
   );
 
-  const commitMotionUi = useCallback(
-    (next: DuckMotionState) => {
-      const ui = toVisualUi(next);
-      if (!sameVisualUi(motionUiRef.current, ui)) {
-        motionUiRef.current = ui;
-        setMotionUi(ui);
-      }
-      syncDuckDomPosition(
-        next.pos,
-        ui.activity === "napping" && ui.inBed,
-        ui.activity === "swimming" && ui.inPond,
-        ui.isClimbing,
-        ui.activity,
-      );
-    },
-    [syncDuckDomPosition],
+  // Periodic gentle splashes when any pet swims in 3F pond
+  const anyoneSwimming = useMemo(
+    () => Object.values(petVisualUi).some((u) => u.visualRoom === "garden" && u.activity === "swimming" && u.inPond),
+    [petVisualUi],
   );
-
-  // Visual reaction states
-  const [happy, setHappy] = useState(false);
-  const [hopKey, setHopKey] = useState(0);
-  const [localSpeech, setLocalSpeech] = useState<{ text: string; key: number; cta?: SpeechCta } | null>(null);
-  const [bowlMenuOpen, setBowlMenuOpen] = useState(false);
-  bowlMenuOpenRef.current = bowlMenuOpen;
-  const [bowlMenuPos, setBowlMenuPos] = useState<{ leftPx: number; bottomPx: number; tailLeftPx: number }>({
-    leftPx: 14,
-    bottomPx: 120,
-    tailLeftPx: 50,
-  });
-
-  // Track discovered props this session
-  const [discovered, setDiscovered] = useState<Record<string, boolean>>({});
-  const markDiscovered = useCallback((id: string) => {
-    setDiscovered((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
-  }, []);
-
-  // Drag-to-toss treat state (1F Living)
-  const [dragTreatPct, setDragTreatPct] = useState<Point | null>(null);
-  const [tossedTreat, setTossedTreat] = useState<{ id: number; x: number; y: number } | null>(null);
-  const bowlDragRef = useRef<{
-    id: number;
-    startX: number;
-    startY: number;
-    dragging: boolean;
-  } | null>(null);
-
-  // Scroll-safe tap & 500ms floor long-press guard across the unified cottage plane
-  const floorDownRef = useRef<{
-    id: number;
-    clientX: number;
-    clientY: number;
-    downAt: number;
-    triggeredLongPress: boolean;
-  } | null>(null);
-  const floorLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Particle lists
-  const [hearts, setHearts] = useState<Heart[]>([]);
-  const [roomHearts, setRoomHearts] = useState<RoomHeart[]>([]);
-  const [dust, setDust] = useState<DustPuff[]>([]);
-  const [ripples, setRipples] = useState<FloorRipple[]>([]);
-  const [snowBurst, setSnowBurst] = useState<SnowBurst | null>(null);
-  const [leaves, setLeaves] = useState<LeafParticle[]>([]);
-  const [crumbs, setCrumbs] = useState<CrumbParticle[]>([]);
-  const [steams, setSteams] = useState<SteamParticle[]>([]);
-  const [zoomSparkles, setZoomSparkles] = useState<SparkleTrailDot[]>([]);
-  const [embers, setEmbers] = useState<EmberParticle[]>([]);
-  const [sunPulseKey, setSunPulseKey] = useState(0);
-  const [sunMotes, setSunMotes] = useState<SunMote[]>([]);
-  const [splashes, setSplashes] = useState<SplashDrop[]>([]);
-  const [starSparkles, setStarSparkles] = useState<StarSparkle[]>([]);
-  const [arrivalPuffs, setArrivalPuffs] = useState<ArrivalPuff[]>([]);
-
-  // Object jiggle keys
-  const [jiggleKeys, setJiggleKeys] = useState<Record<string, number>>({});
-
-  // Gesture tracking refs on the duck
-  const tapCountRef = useRef(0);
-  const happyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pointerDownRef = useRef<{
-    id: number;
-    x: number;
-    y: number;
-    lastX: number;
-    lastDir: number;
-    travel: number;
-    reversals: number;
-    triggeredRub: boolean;
-    triggeredLong: boolean;
-    downAt: number;
-  } | null>(null);
-  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastDuckTapAtRef = useRef<number>(0);
-
-  const bumpJiggle = useCallback((id: string) => {
-    setJiggleKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
-  }, []);
-
-  const sayLocal = useCallback((text: string, cta?: SpeechCta) => {
-    setLocalSpeech({ text, key: Date.now() + Math.random(), cta });
-  }, []);
-
-  const triggerHappy = useCallback((ms: number) => {
-    setHappy(true);
-    setHopKey((k) => k + 1);
-    if (happyTimerRef.current) clearTimeout(happyTimerRef.current);
-    happyTimerRef.current = setTimeout(() => setHappy(false), ms);
-  }, []);
-
-  const spawnArrivalPuff = useCallback((x: number, y: number) => {
-    const id = Date.now() + Math.random();
-    setArrivalPuffs((prev) => [...prev.slice(-4), { id, x, y }]);
-    setTimeout(() => setArrivalPuffs((prev) => prev.filter((p) => p.id !== id)), 750);
-  }, []);
-
-  const spawnHearts = useCallback((count: number, originX?: number, originY?: number) => {
-    const cur = motionRef.current;
-    const head = headCenterPct(roomRef.current.couple.petStage, "happy");
-    const baseX = originX ?? (cur.facing === "right" ? 100 - head.x : head.x);
-    const baseY = originY ?? 18;
-    const now = Date.now();
-    const added: Heart[] = Array.from({ length: count }, (_, i) => ({
-      id: now + i + Math.random(),
-      drift: (Math.random() - 0.5) * 44,
-      x: baseX + (Math.random() - 0.5) * 26,
-      y: baseY + (Math.random() - 0.5) * 12,
-    }));
-    setHearts((h) => [...h.slice(-10), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setHearts((h) => h.filter((item) => !ids.has(item.id)));
-    }, 1150);
-  }, []);
-
-  const spawnRoomHearts = useCallback((x: number, y: number, count = 3) => {
-    const now = Date.now();
-    const added: RoomHeart[] = Array.from({ length: count }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: x + (Math.random() - 0.5) * 4.5,
-      y: y + (Math.random() - 0.5) * 1.2,
-      drift: (Math.random() - 0.5) * 28,
-    }));
-    setRoomHearts((prev) => [...prev.slice(-8), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setRoomHearts((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 1150);
-  }, []);
-
-  const spawnCrumbs = useCallback((origin?: Point) => {
-    const now = Date.now();
-    const colors = ["#F4C95D", "#D9B382", "#FFF9E6", "#E67E5A"];
-    const ox = origin?.x ?? BOWL_ANCHOR.x;
-    const oy = origin?.y ?? BOWL_ANCHOR.bottom - 1.5;
-    const added: CrumbParticle[] = Array.from({ length: 6 }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: ox + (Math.random() - 0.5) * 4.5,
-      y: oy,
-      dx: (Math.random() - 0.5) * 28,
-      color: colors[i % colors.length]!,
-    }));
-    setCrumbs((prev) => [...prev.slice(-12), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setCrumbs((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 700);
-  }, []);
-
-  const spawnSteam = useCallback((x: number, y: number) => {
-    const now = Date.now();
-    const added: SteamParticle[] = [0, 1, 2].map((i) => ({
-      id: now + i + Math.random(),
-      x: x + (i - 1) * 1.4,
-      y: y - 2.0,
-      dx: (i - 1) * 5,
-      delay: i * 160,
-    }));
-    setSteams((prev) => [...prev.slice(-9), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setSteams((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 1300);
-  }, []);
-
-  const spawnSnow = useCallback(() => {
-    const id = Date.now() + Math.random();
-    const flakes = Array.from({ length: 20 }, (_, i) => ({
-      x: 16 + ((i * 19) % 54),
-      dx: -10 + (i % 5) * 5,
-      delay: (i % 8) * 85,
-      size: i % 3 === 0 ? 5 : 4,
-    }));
-    setSnowBurst({ id, flakes });
-    setTimeout(() => {
-      setSnowBurst((cur) => (cur?.id === id ? null : cur));
-    }, 2400);
-  }, []);
-
-  const spawnLeavesAt = useCallback((originX: number, originY: number) => {
-    const now = Date.now();
-    const palette = ["#7FA37C", "#A8C3A4", "#5F855C"];
-    const added: LeafParticle[] = Array.from({ length: 8 }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: originX + (Math.random() - 0.5) * 8,
-      y: originY + (Math.random() - 0.5) * 3,
-      dx: (Math.random() - 0.5) * 34,
-      delay: i * 65,
-      color: palette[i % palette.length]!,
-    }));
-    setLeaves((prev) => [...prev.slice(-14), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setLeaves((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 1550);
-  }, []);
-
-  const spawnEmbers = useCallback(() => {
-    const now = Date.now();
-    const added: EmberParticle[] = Array.from({ length: 5 }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: 30 + Math.random() * 40,
-      dx: (Math.random() - 0.5) * 26,
-    }));
-    setEmbers((prev) => [...prev.slice(-10), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setEmbers((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 950);
-  }, []);
-
-  const spawnSunMotes = useCallback((originX: number, originY: number) => {
-    const now = Date.now();
-    const added: SunMote[] = Array.from({ length: 12 }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: originX - 8 + Math.random() * 16,
-      y: originY - 4 + Math.random() * 8,
-      dx: -12 - Math.random() * 20,
-      dy: 14 + Math.random() * 22,
-      delay: i * 80,
-    }));
-    setSunMotes((prev) => [...prev.slice(-14), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setSunMotes((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 2300);
-  }, []);
-
-  const spawnSplashes = useCallback((x = POND_CENTER.x, y = POND_CENTER.y - 0.8) => {
-    const now = Date.now();
-    const added: SplashDrop[] = Array.from({ length: 7 }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: x + (Math.random() - 0.5) * 6,
-      y: y + (Math.random() - 0.5) * 1.1,
-      dx: (i - 3) * 8 + (Math.random() - 0.5) * 6,
-    }));
-    setSplashes((prev) => [...prev.slice(-16), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setSplashes((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 760);
-  }, []);
-
-  const spawnStarSparkles = useCallback((originX: number, originY: number) => {
-    const now = Date.now();
-    const added: StarSparkle[] = Array.from({ length: 9 }, (_, i) => ({
-      id: now + i + Math.random(),
-      x: originX + (Math.random() - 0.5) * 12,
-      y: originY + (Math.random() - 0.5) * 7,
-      delay: i * 95,
-    }));
-    setStarSparkles((prev) => [...prev.slice(-16), ...added]);
-    setTimeout(() => {
-      const ids = new Set(added.map((a) => a.id));
-      setStarSparkles((prev) => prev.filter((item) => !ids.has(item.id)));
-    }, 1500);
-  }, []);
-
-  // Periodic gentle splashes while swimming in the 3F pond!
   useEffect(() => {
-    if (motionUi.activity !== "swimming" || !motionUi.inPond) {
+    if (!anyoneSwimming) {
       if (splashIntervalRef.current) clearInterval(splashIntervalRef.current);
       splashIntervalRef.current = null;
       return;
     }
-    spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
+    spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
     splashIntervalRef.current = setInterval(() => {
-      if (!reducedRef.current) {
-        spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-      }
+      if (!reducedRef.current) spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
     }, 2600);
     return () => {
       if (splashIntervalRef.current) clearInterval(splashIntervalRef.current);
       splashIntervalRef.current = null;
     };
-  }, [motionUi.activity, motionUi.inPond, spawnSplashes]);
+  }, [anyoneSwimming, spawnSplashes]);
 
-  const stopEating = useCallback((keepTossedTreat = false) => {
-    if (eatTimerRef.current) clearTimeout(eatTimerRef.current);
-    if (munchIntervalRef.current) clearInterval(munchIntervalRef.current);
-    eatTimerRef.current = null;
-    munchIntervalRef.current = null;
-    treatEatPosRef.current = null;
-    if (!keepTossedTreat) setTossedTreat(null);
+  const stopEating = useCallback((petId: string, keepTreat = false) => {
+    const et = eatTimersRef.current.get(petId);
+    if (et) clearTimeout(et);
+    const mi = munchIntervalsRef.current.get(petId);
+    if (mi) clearInterval(mi);
+    eatTimersRef.current.delete(petId);
+    munchIntervalsRef.current.delete(petId);
+    treatEatTargetRef.current.delete(petId);
+    if (!keepTreat) setTossedTreat(null);
   }, []);
 
-  const scheduleNextRoam = useCallback((minMs = 4500, maxMs = 9000) => {
-    nextRoamAtRef.current = Date.now() + minMs + Math.random() * (maxMs - minMs);
+  const schedulePetRoam = useCallback((petId: string, minMs = 4500, maxMs = 9000) => {
+    nextRoamAtRef.current.set(petId, Date.now() + minMs + Math.random() * (maxMs - minMs));
   }, []);
 
   const startEatingChoreography = useCallback(
-    (isTossedTreat = false) => {
-      if (eatTimerRef.current) clearTimeout(eatTimerRef.current);
-      if (munchIntervalRef.current) clearInterval(munchIntervalRef.current);
-      const origin = treatEatPosRef.current ?? undefined;
+    (petId: string, wing: WingId, isTossedTreat = false) => {
+      const et = eatTimersRef.current.get(petId);
+      if (et) clearTimeout(et);
+      const mi = munchIntervalsRef.current.get(petId);
+      if (mi) clearInterval(mi);
+      const info = treatEatTargetRef.current.get(petId);
+      const origin = info?.pos;
+      const pet = allPetsRef.current.find((p) => p.id === petId);
       if (isTossedTreat) setTossedTreat(null);
       playEat();
-      spawnCrumbs(origin);
-      munchIntervalRef.current = setInterval(() => {
-        spawnCrumbs(origin);
-        playEat();
-      }, 520);
-      eatTimerRef.current = setTimeout(() => {
-        if (munchIntervalRef.current) clearInterval(munchIntervalRef.current);
-        munchIntervalRef.current = null;
-        treatEatPosRef.current = null;
-        const cur = motionRef.current;
-        if (cur.activity === "eating") {
-          const next: DuckMotionState = { ...cur, activity: "idle" };
-          motionRef.current = next;
-          commitMotionUi(next);
-          triggerHappy(1200);
-          spawnHearts(3);
-          if (isTossedTreat) sayLocal("*nom nom!* Yummy treat! 💛");
-        }
-        scheduleNextRoam(5000, 8500);
-      }, isTossedTreat ? 1500 : 2100);
+      spawnCrumbs(wing, origin);
+
+      // If a real pantry treat was tossed, persist feeding via POST /api/pets/treat!
+      if (info?.treatId) {
+        const treatId = info.treatId;
+        apiRequest<MutationResponse>("/api/pets/treat", "POST", {
+          action: "feed",
+          petId,
+          treatId,
+        })
+          .then((res) => {
+            onMutation?.(res);
+            onCancelArmedTreat?.();
+            if (res.feedback.favoriteDiscovered) {
+              playGiftChime();
+              sayLocal(`★ Favorite treat discovered! ${pet ? petLabel(pet) : "Your pet"} loves it!`);
+            }
+          })
+          .catch((e) => {
+            if (!onAuthError?.(e)) onNotify(errorMessage(e));
+          });
+      }
+
+      munchIntervalsRef.current.set(
+        petId,
+        setInterval(() => {
+          spawnCrumbs(wing, origin);
+          playEat();
+        }, 520),
+      );
+      eatTimersRef.current.set(
+        petId,
+        setTimeout(() => {
+          const iv = munchIntervalsRef.current.get(petId);
+          if (iv) clearInterval(iv);
+          munchIntervalsRef.current.delete(petId);
+          treatEatTargetRef.current.delete(petId);
+          const cur = motionsRef.current.get(petId);
+          const curRoom = petRoomsRef.current.get(petId) ?? "living";
+          if (cur && cur.activity === "eating") {
+            const next: DuckMotionState = { ...cur, activity: "idle" };
+            motionsRef.current.set(petId, next);
+            commitPetUi(petId, next, curRoom);
+            triggerPetHappy(petId, 1200);
+            spawnPetHearts(petId, 3);
+            if (pet) playPetVoice(pet.species);
+            if (isTossedTreat && !info?.treatId) {
+              sayLocal(`*nom nom!* Yummy treat for ${pet ? petLabel(pet) : "me"}! 💛`);
+            }
+          }
+          schedulePetRoam(petId, 5000, 8500);
+        }, isTossedTreat ? 1500 : 2100),
+      );
     },
-    [commitMotionUi, sayLocal, scheduleNextRoam, spawnCrumbs, spawnHearts, triggerHappy],
+    [commitPetUi, onAuthError, onCancelArmedTreat, onMutation, onNotify, sayLocal, schedulePetRoam, spawnCrumbs, spawnPetHearts, triggerPetHappy],
   );
 
-  // Compute diegetic bowl menu coordinates right above the 1F bowl, horizontally clamped inside viewport!
+  // Compute diegetic 1F bowl menu anchor
   const computeBowlMenuAnchor = useCallback(() => {
-    const wrapEl = wrapperRef.current;
+    const wrapEl = wingWrapRefs.current.cottage;
     const bowlEl = bowlBtnRef.current;
     if (wrapEl && bowlEl) {
       const wRect = wrapEl.getBoundingClientRect();
       const bRect = bowlEl.getBoundingClientRect();
       if (wRect.width > 0 && wRect.height > 0) {
-        const menuW = Math.min(204, wRect.width * 0.58);
+        const menuW = Math.min(208, wRect.width * 0.62);
         const bowlCenterX = bRect.left - wRect.left + bRect.width / 2;
         const bowlTopY = bRect.top - wRect.top;
-        const rawLeft = bowlCenterX - menuW * 0.42;
+        const rawLeft = bowlCenterX - menuW * 0.4;
         const clampedLeft = Math.max(8, Math.min(wRect.width - menuW - 8, rawLeft));
         const bottomPx = Math.max(12, wRect.height - bowlTopY + 14);
         const tailPx = Math.max(18, Math.min(menuW - 18, bowlCenterX - clampedLeft));
-        setBowlMenuPos({
-          leftPx: clampedLeft,
-          bottomPx,
-          tailLeftPx: tailPx,
-        });
+        setBowlMenuPos({ leftPx: clampedLeft, bottomPx, tailLeftPx: tailPx });
         return;
       }
     }
     setBowlMenuPos({ leftPx: 14, bottomPx: 120, tailLeftPx: 50 });
   }, []);
 
-  /** Walk inside the duck's CURRENT floor (or climb stairs if opts.room differs!). */
-  const commandWalk = useCallback(
+  // Walk any pet within its current room (or replan safely while climbing)
+  const commandPetWalk = useCallback(
     (
+      petId: string,
       target: Point,
-      opts: Parameters<typeof planWalkTo>[2] & { treatPos?: Point } = {},
+      opts: Parameters<typeof planWalkTo>[2] & { treatPos?: Point; treatId?: string | null } = {},
       userCommanded = true,
     ) => {
-      if (isEggRef.current || hatchingRef.current) return;
-      stopEating(Boolean(opts.treatPos));
-      if (opts.treatPos) treatEatPosRef.current = opts.treatPos;
-      walkIsCommandedRef.current = userCommanded;
+      const pet = allPetsRef.current.find((p) => p.id === petId);
+      if (!pet) return;
+      if (pet.isStarter && (pet.stage === "egg" || hatchingRef.current)) return;
 
-      const curRoom = opts.room ?? duckRoomRef.current;
-      const obstacles = getActiveObstacles({
-        room: curRoom,
-        hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
-        includeBed: false,
-        extraObstacles: obstaclesByRoomRef.current[curRoom],
-      });
+      stopEating(petId, Boolean(opts.treatPos));
+      if (opts.treatPos) {
+        treatEatTargetRef.current.set(petId, { pos: opts.treatPos, treatId: opts.treatId });
+      }
+      walkCommandedRef.current.set(petId, userCommanded);
+
+      const cur = motionsRef.current.get(petId) ?? createInitialDuckState(roomHomePoint(pet.room));
+      const curRoom = opts.room ?? petRoomsRef.current.get(petId) ?? pet.room;
+      const profile = speciesProfile(pet.species, pet.temperament);
+      const speed = opts.speed ?? profile.walkSpeed;
 
       if (reducedRef.current) {
+        const obstacles = getActiveObstacles({
+          room: curRoom,
+          hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+          includeBed: false,
+          extraObstacles: obstaclesByRoomRef.current[curRoom],
+        });
         const dest = opts.intoBed
           ? { ...POIS.bed }
           : opts.intoPond
             ? { ...POND_CENTER }
             : clampToRoomFloor(target, curRoom, obstacles);
         const next: DuckMotionState = {
-          ...motionRef.current,
+          ...cur,
           pos: dest,
           queue: [],
           activity: opts.onArrive ?? "idle",
-          facing: opts.arriveFacing ?? motionRef.current.facing,
+          facing: opts.arriveFacing ?? cur.facing,
           targetPoi: opts.targetPoi ?? null,
           isZooming: false,
           isClimbing: false,
@@ -1262,22 +1683,29 @@ export function IsometricRoomStage({
           inBed: Boolean(opts.intoBed),
           inPond: Boolean(opts.intoPond),
         };
-        motionRef.current = next;
-        commitMotionUi(next);
-        if (opts.targetPoi) lastPoiRef.current = opts.targetPoi;
-        if (next.activity === "eating") startEatingChoreography(Boolean(treatEatPosRef.current));
-        else if (next.activity === "napping") scheduleNextRoam(NAP_MIN_MS, NAP_MAX_MS);
-        else if (next.activity === "swimming") {
+        transferPlansRef.current.delete(petId);
+        motionsRef.current.set(petId, next);
+        petRoomsRef.current.set(petId, curRoom);
+        commitPetUi(petId, next, curRoom);
+        if (opts.targetPoi) lastPoiRef.current.set(petId, opts.targetPoi);
+        if (next.activity === "eating") {
+          startEatingChoreography(petId, wingForRoom(curRoom), Boolean(opts.treatPos));
+        } else if (next.activity === "napping") {
+          schedulePetRoam(petId, NAP_MIN_MS, NAP_MAX_MS);
+        } else if (next.activity === "swimming") {
           playSplash();
-          spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-          scheduleNextRoam(SWIM_MIN_MS, SWIM_MAX_MS);
-        } else scheduleNextRoam(6500, 10500);
+          spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+          schedulePetRoam(petId, SWIM_MIN_MS, SWIM_MAX_MS);
+        } else {
+          schedulePetRoam(petId, 6500, 10500);
+        }
         return;
       }
 
-      const next = motionRef.current.isClimbing
-        ? replanDuringClimb(motionRef.current, curRoom, target, {
-            speed: opts.speed,
+      transferPlansRef.current.delete(petId);
+      const next = cur.isClimbing
+        ? replanDuringClimb(cur, curRoom, target, {
+            speed,
             onArrive: opts.onArrive,
             arriveFacing: opts.arriveFacing,
             targetPoi: opts.targetPoi,
@@ -1286,144 +1714,146 @@ export function IsometricRoomStage({
             hasSuitcase: showSuitcaseRef.current,
             extraObstaclesByRoom: obstaclesByRoomRef.current,
           })
-        : planWalkTo(motionRef.current, target, {
+        : planWalkTo(cur, target, {
             ...opts,
             room: curRoom,
+            speed,
             hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
             extraObstacles: obstaclesByRoomRef.current[curRoom],
           });
-      motionRef.current = next;
-      commitMotionUi(next);
-      if (opts.targetPoi) lastPoiRef.current = opts.targetPoi;
-      scheduleNextRoam(6500, 10500);
+      motionsRef.current.set(petId, next);
+      commitPetUi(petId, next, curRoom);
+      if (opts.targetPoi) lastPoiRef.current.set(petId, opts.targetPoi);
+      schedulePetRoam(petId, 6500, 10500);
     },
-    [commitMotionUi, scheduleNextRoam, spawnSplashes, startEatingChoreography, stopEating],
+    [commitPetUi, schedulePetRoam, spawnSplashes, startEatingChoreography, stopEating],
   );
 
-  /** Request moving the duck to a DIFFERENT floor via the wooden stairs (guards unhatched egg!). */
+  // Move any pet across rooms/wings via stairs & horizontal doorway portals
   const requestMovePet = useCallback(
-    (targetRoom: RoomId, intent: PetMoveIntent = { kind: "home" }) => {
-      if (isEggRef.current || hatchingRef.current) {
+    (petId: string, targetRoom: RoomId, intent: PetMoveIntent = { kind: "home" }) => {
+      const pet = allPetsRef.current.find((p) => p.id === petId);
+      if (!pet) return;
+      if (pet.isStarter && (pet.stage === "egg" || hatchingRef.current)) {
         playEggWiggle();
         sayLocal(EGG_STAY_TEXT);
         onNotify(EGG_STAY_TEXT);
         return;
       }
-      if (targetRoom === duckRoomRef.current) return;
-      pendingArrivalRef.current = { room: targetRoom, intent };
-      onMovePet(targetRoom, intent);
+      const curRoom = petRoomsRef.current.get(petId) ?? pet.room;
+      if (curRoom === targetRoom) return;
+      pendingArrivalRef.current = { petId, room: targetRoom, intent };
+      onMovePet(targetRoom, intent, petId);
     },
     [onMovePet, onNotify, sayLocal],
   );
 
-  // Handle cross-floor duck move — VISIBLY CLIMBS THE WOODEN STAIRS between 1F, 2F, and 3F!
+  // React whenever any pet's persisted server room changes (local move or partner moved it!)
   useEffect(() => {
-    const fromRoom = prevDuckRoomRef.current;
-    if (fromRoom === effectiveDuckRoom) return;
-    prevDuckRoomRef.current = effectiveDuckRoom;
+    for (const pet of allPets) {
+      const targetRoom: RoomId = pet.isStarter && (pet.stage === "egg" || hatching) ? "living" : pet.room;
+      const prevServer = serverPetRoomsRef.current.get(pet.id);
+      if (prevServer === undefined) {
+        serverPetRoomsRef.current.set(pet.id, targetRoom);
+        continue;
+      }
+      if (prevServer === targetRoom) continue;
+      serverPetRoomsRef.current.set(pet.id, targetRoom);
 
-    if (eatTimerRef.current) clearTimeout(eatTimerRef.current);
-    if (munchIntervalRef.current) clearInterval(munchIntervalRef.current);
-    eatTimerRef.current = null;
-    munchIntervalRef.current = null;
-    treatEatPosRef.current = null;
-    setTossedTreat(null);
-    setBowlMenuOpen(false);
+      const curRoom = petRoomsRef.current.get(pet.id) ?? prevServer;
+      stopEating(pet.id);
+      if (pet.id === selectedPetIdRef.current) setBowlMenuOpen(false);
 
-    const pending =
-      pendingArrivalRef.current?.room === effectiveDuckRoom ? pendingArrivalRef.current.intent : null;
-    pendingArrivalRef.current = null;
+      const pending =
+        pendingArrivalRef.current?.petId === pet.id && pendingArrivalRef.current?.room === targetRoom
+          ? pendingArrivalRef.current.intent
+          : null;
+      if (pending) pendingArrivalRef.current = null;
 
-    if (isEggRef.current || hatchingRef.current) {
-      const home = roomHomePoint("living");
-      const fresh = createInitialDuckState(home);
-      motionRef.current = fresh;
-      commitMotionUi(fresh);
-      return;
-    }
+      if (pet.isStarter && (pet.stage === "egg" || hatching)) {
+        const home = roomHomePoint("living");
+        const fresh = createInitialDuckState(home);
+        motionsRef.current.set(pet.id, fresh);
+        petRoomsRef.current.set(pet.id, "living");
+        transferPlansRef.current.delete(pet.id);
+        commitPetUi(pet.id, fresh, "living");
+        continue;
+      }
 
-    const toObstacles = obstaclesByRoomRef.current[effectiveDuckRoom];
-    const home = clampToRoomFloor(roomHomePoint(effectiveDuckRoom), effectiveDuckRoom, toObstacles);
+      const toObs = obstaclesByRoomRef.current[targetRoom];
+      let finalTarget = clampToRoomFloor(roomHomePoint(targetRoom), targetRoom, toObs);
+      let arriveActivity: DuckActivity = "idle";
+      let arriveFacing: Facing | null = targetRoom === "garden" ? "right" : "left";
+      let targetPoi: PoiId | null = targetRoom === "garden" ? "deck" : null;
+      let intoBed = false;
+      let intoPond = false;
 
-    let finalTarget: Point = home;
-    let arriveActivity: DuckActivity = "idle";
-    let arriveFacing: Facing | null = effectiveDuckRoom === "garden" ? "right" : "left";
-    let targetPoi: PoiId | null = effectiveDuckRoom === "garden" ? "deck" : "rug";
-    let intoBed = false;
-    let intoPond = false;
-
-    if (pending) {
-      if (pending.kind === "pond") {
-        finalTarget = POND_CENTER;
-        arriveActivity = "swimming";
-        arriveFacing = "left";
-        targetPoi = "pond";
-        intoPond = true;
-        sayLocal("Climbing up to the pond! 🦆💧");
-      } else if (pending.kind === "bed") {
-        finalTarget = POIS.bed;
-        arriveActivity = "napping";
-        arriveFacing = "left";
-        targetPoi = "bed";
-        intoBed = true;
-        sayLocal("Heading downstairs for a nap…");
-      } else if (pending.kind === "bowl") {
-        finalTarget = POIS.bowl;
-        arriveActivity = pending.munch ? "eating" : "idle";
-        arriveFacing = "left";
-        targetPoi = "bowl";
-        if (pending.openMenu) {
-          requestAnimationFrame(() => {
-            setBowlMenuOpen(true);
-            computeBowlMenuAnchor();
-          });
+      if (pending) {
+        if (pending.kind === "pond") {
+          finalTarget = POND_CENTER;
+          arriveActivity = "swimming";
+          arriveFacing = "left";
+          targetPoi = "pond";
+          intoPond = true;
+          sayLocal("Climbing up to the pond! 🦆💧");
+        } else if (pending.kind === "bed") {
+          finalTarget = POIS.bed;
+          arriveActivity = "napping";
+          arriveFacing = "left";
+          targetPoi = "bed";
+          intoBed = true;
+          sayLocal("Heading downstairs for a nap…");
+        } else if (pending.kind === "bowl") {
+          finalTarget = POIS.bowl;
+          arriveActivity = pending.munch ? "eating" : "idle";
+          arriveFacing = "left";
+          targetPoi = "bowl";
+          if (pending.openMenu) {
+            requestAnimationFrame(() => {
+              setBowlMenuOpen(true);
+              computeBowlMenuAnchor();
+            });
+          }
+        } else if (pending.kind === "walk") {
+          finalTarget = clampToRoomFloor(pending.point, targetRoom, toObs);
+          arriveActivity = pending.arriveActivity ?? "idle";
+          arriveFacing = pending.arriveFacing ?? null;
+          targetPoi = pending.targetPoi ?? null;
         }
-      } else if (pending.kind === "walk") {
-        finalTarget = pending.point;
-        arriveActivity = pending.arriveActivity ?? "idle";
-        arriveFacing = pending.arriveFacing ?? null;
-        targetPoi = pending.targetPoi ?? null;
       }
-    }
 
-    if (reducedRef.current) {
-      const jumped: DuckMotionState = {
-        ...createInitialDuckState(finalTarget),
-        facing: arriveFacing ?? "left",
-        activity: arriveActivity,
-        targetPoi,
-        inBed: intoBed,
-        inPond: intoPond,
-      };
-      motionRef.current = jumped;
-      lastPoiRef.current = targetPoi;
-      commitMotionUi(jumped);
-      spawnArrivalPuff(finalTarget.x, finalTarget.y - 2);
-      if (intoPond) {
-        playSplash();
-        spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-        scheduleNextRoam(SWIM_MIN_MS, SWIM_MAX_MS);
-      } else if (arriveActivity === "eating") {
-        startEatingChoreography(false);
-      } else if (intoBed) {
-        scheduleNextRoam(NAP_MIN_MS, NAP_MAX_MS);
-      } else {
-        scheduleNextRoam(5000, 9000);
+      if (reducedRef.current) {
+        const jumped: DuckMotionState = {
+          ...createInitialDuckState(finalTarget),
+          facing: arriveFacing ?? "left",
+          activity: arriveActivity,
+          targetPoi,
+          inBed: intoBed,
+          inPond: intoPond,
+        };
+        transferPlansRef.current.delete(pet.id);
+        motionsRef.current.set(pet.id, jumped);
+        petRoomsRef.current.set(pet.id, targetRoom);
+        commitPetUi(pet.id, jumped, targetRoom);
+        spawnArrivalPuff(wingForRoom(targetRoom), finalTarget.x, finalTarget.y - 2);
+        if (intoPond) {
+          playSplash();
+          spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+          schedulePetRoam(pet.id, SWIM_MIN_MS, SWIM_MAX_MS);
+        } else if (arriveActivity === "eating") {
+          startEatingChoreography(pet.id, wingForRoom(targetRoom), false);
+        } else if (intoBed) {
+          schedulePetRoam(pet.id, NAP_MIN_MS, NAP_MAX_MS);
+        } else {
+          schedulePetRoam(pet.id, 5000, 9000);
+        }
+        continue;
       }
-      return;
-    }
 
-    // Smooth stair climb from current position on `fromRoom` to `finalTarget` on `effectiveDuckRoom`!
-    const currentActualFloor = motionRef.current.isClimbing
-      ? floorForY(motionRef.current.pos.y)
-      : fromRoom;
-    playChirp();
-    const climbing = planFloorTransfer(
-      motionRef.current,
-      currentActualFloor,
-      effectiveDuckRoom,
-      finalTarget,
-      {
+      const curMotion = motionsRef.current.get(pet.id) ?? createInitialDuckState(roomHomePoint(curRoom));
+      const curWing = wingForRoom(curRoom);
+      const startFloor = curMotion.isClimbing ? floorForY(curMotion.pos.y, curWing) : curRoom;
+      const plan = planRoomTransfer(curMotion, startFloor, targetRoom, finalTarget, {
         speed: pending?.kind === "bowl" && pending.munch ? RUN_SPEED : CLIMB_SPEED,
         onArrive: arriveActivity,
         arriveFacing,
@@ -1432,139 +1862,406 @@ export function IsometricRoomStage({
         intoPond,
         hasSuitcase: showSuitcaseRef.current,
         extraObstaclesByRoom: obstaclesByRoomRef.current,
-      },
-    );
-    walkIsCommandedRef.current = true;
-    motionRef.current = climbing;
-    lastPoiRef.current = targetPoi;
-    commitMotionUi(climbing);
-    scheduleNextRoam(6500, 10500);
+      });
+
+      if (plan.crossesWing) playDoorStep();
+      else playChirp();
+
+      const firstLeg = plan.legs[0]!;
+      transferPlansRef.current.set(pet.id, plan);
+      motionsRef.current.set(pet.id, firstLeg.motion);
+      petRoomsRef.current.set(pet.id, firstLeg.room);
+      walkCommandedRef.current.set(pet.id, true);
+      commitPetUi(pet.id, firstLeg.motion, firstLeg.room);
+      schedulePetRoam(pet.id, 6500, 10500);
+    }
   }, [
-    commitMotionUi,
+    allPets,
+    commitPetUi,
     computeBowlMenuAnchor,
-    effectiveDuckRoom,
+    hatching,
     sayLocal,
-    scheduleNextRoam,
+    schedulePetRoam,
     spawnArrivalPuff,
     spawnSplashes,
     startEatingChoreography,
+    stopEating,
   ]);
 
-  // Measure container/plane/badges via ResizeObserver + font readiness (ZERO per-frame reflow!)
+  // Measure both wings on resize/font load/mode change
   useLayoutEffect(() => {
-    measureLayoutCache();
-    const pos = isEgg || hatching ? { x: POIS.rug.x, y: POIS.rug.y } : motionRef.current.pos;
-    syncDuckDomPosition(
-      pos,
-      motionUiRef.current.activity === "napping" && motionUiRef.current.inBed,
-      motionUiRef.current.activity === "swimming" && motionUiRef.current.inPond,
-      motionUiRef.current.isClimbing,
-      motionUiRef.current.activity,
-    );
+    measureWingLayout("cottage");
+    measureWingLayout("annex");
+    syncAllPetDom();
   }, [
-    bowlMenuOpen,
-    couple.currentStreak,
-    couple.isRadiant,
-    couple.petLevel,
+    activeWing,
+    sideBySide,
     decorateMode,
-    effectiveDuckRoom,
-    hatching,
-    isEgg,
-    measureLayoutCache,
-    motionUi.activity,
-    motionUi.inBed,
-    motionUi.inPond,
-    motionUi.isClimbing,
-    partners.partner.cityLabel,
-    partners.you.cityLabel,
+    bowlMenuOpen,
+    selectedPetId,
+    couple.currentStreak,
+    couple.petLevel,
+    couple.isRadiant,
     promptPending,
     questCounts.dailyDone,
     questCounts.dailyTotal,
-    stage,
-    syncDuckDomPosition,
+    measureWingLayout,
+    syncAllPetDom,
   ]);
 
   useEffect(() => {
-    const wrap = wrapperRef.current;
-    const plane = cottagePlaneRef.current;
     const refresh = () => {
-      measureLayoutCache();
-      syncDuckDomPosition(
-        isEggRef.current || hatchingRef.current ? { x: POIS.rug.x, y: POIS.rug.y } : motionRef.current.pos,
-        motionUiRef.current.activity === "napping" && motionUiRef.current.inBed,
-        motionUiRef.current.activity === "swimming" && motionUiRef.current.inPond,
-        motionUiRef.current.isClimbing,
-        motionUiRef.current.activity,
-      );
+      measureWingLayout("cottage");
+      measureWingLayout("annex");
+      syncAllPetDom();
     };
-
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(refresh) : null;
-    if (ro && wrap) ro.observe(wrap);
-    if (ro && plane) ro.observe(plane);
+    for (const w of ["cottage", "annex"] as const) {
+      if (ro && wingWrapRefs.current[w]) ro.observe(wingWrapRefs.current[w]!);
+      if (ro && wingPlaneRefs.current[w]) ro.observe(wingPlaneRefs.current[w]!);
+    }
     window.addEventListener("resize", refresh);
-
     let cancelled = false;
     if (typeof document !== "undefined" && document.fonts?.ready) {
       void document.fonts.ready.then(() => {
         if (!cancelled) refresh();
       });
     }
-
     return () => {
       cancelled = true;
       ro?.disconnect();
       window.removeEventListener("resize", refresh);
     };
-  }, [measureLayoutCache, syncDuckDomPosition]);
+  }, [measureWingLayout, syncAllPetDom]);
 
-  /** Pause mid-walk immediately and turn to face where the user tapped. */
-  const pauseAndFace = useCallback(
-    (targetX?: number) => {
-      const cur = motionRef.current;
-      if (cur.isZooming || cur.inBed || cur.inPond || cur.isClimbing) return;
-      const facing: Facing =
-        targetX !== undefined && Math.abs(targetX - cur.pos.x) > 0.5
-          ? targetX > cur.pos.x
-            ? "right"
-            : "left"
-          : cur.facing;
-      if (cur.queue.length > 0 || cur.activity === "walking" || cur.facing !== facing) {
-        const paused: DuckMotionState = {
-          ...cur,
-          queue: [],
-          activity: "idle",
-          facing,
-          isZooming: false,
-        };
-        motionRef.current = paused;
-        commitMotionUi(paused);
-        scheduleNextRoam(6000, 9500);
+  // Single rAF loop animating ALL 5 pets, cross-wing transfers, separation, treat chase & pair scenes!
+  useEffect(() => {
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (nowMs: number) => {
+      const dt = Math.min(0.08, (nowMs - lastTime) / 1000);
+      lastTime = nowMs;
+      const petsList = allPetsRef.current;
+      const drag = dragTreatRef.current;
+      const uiUpdates: Record<string, PetVisualUi> = {};
+      let uiChanged = false;
+
+      for (const pet of petsList) {
+        const isEgg = pet.isStarter && (isStarterEggRef.current || hatchingRef.current);
+        if (isEgg) {
+          const home = POIS.rug;
+          const cur = motionsRef.current.get(pet.id);
+          if (!cur || visualDistance(cur.pos, home) > 0.2) {
+            const reset = createInitialDuckState(home);
+            motionsRef.current.set(pet.id, reset);
+            petRoomsRef.current.set(pet.id, "living");
+          }
+          continue;
+        }
+
+        let cur = motionsRef.current.get(pet.id);
+        const curRoom = petRoomsRef.current.get(pet.id) ?? pet.room;
+        if (!cur) continue;
+
+        // Dragged treat attraction: pets on the dragged treat's floor eagerly turn & hop toward your finger!
+        if (
+          drag &&
+          drag.room === curRoom &&
+          !cur.isClimbing &&
+          !cur.inBed &&
+          !cur.inPond &&
+          !decorateModeRef.current
+        ) {
+          const steered = steerTowardDraggedTreat(
+            { pos: cur.pos, facing: cur.facing, species: pet.species, temperament: pet.temperament },
+            drag.pos,
+            curRoom,
+            { dtSeconds: dt, maxRange: 48, stopDistance: 6.0, obstacles: obstaclesByRoomRef.current[curRoom] },
+          );
+          if (steered.interested) {
+            cur = {
+              ...cur,
+              pos: steered.pos,
+              facing: steered.facing,
+              queue: [],
+              activity: steered.reached ? "idle" : "walking",
+              isZooming: false,
+            };
+            motionsRef.current.set(pet.id, cur);
+            const ui = toVisualUi(cur, curRoom);
+            if (!sameVisualUi(petVisualUiRef.current[pet.id], ui)) {
+              uiUpdates[pet.id] = ui;
+              uiChanged = true;
+            }
+            continue;
+          }
+        }
+
+        const plan = transferPlansRef.current.get(pet.id);
+        if (plan) {
+          const res = advanceRoomTransfer(plan, dt);
+          if (res.crossedPortal) {
+            playDoorStep();
+            spawnArrivalPuff(res.activeWing, res.motion.pos.x, res.motion.pos.y - 1.5);
+          }
+          motionsRef.current.set(pet.id, res.motion);
+          petRoomsRef.current.set(pet.id, res.activeRoom);
+          if (res.arrived) {
+            transferPlansRef.current.delete(pet.id);
+            walkCommandedRef.current.delete(pet.id);
+            spawnArrivalPuff(res.activeWing, res.motion.pos.x, res.motion.pos.y - 1.5);
+            if (res.motion.activity === "eating") {
+              startEatingChoreography(pet.id, res.activeWing, Boolean(treatEatTargetRef.current.get(pet.id)));
+            } else if (res.motion.activity === "napping") {
+              playNap();
+              schedulePetRoam(pet.id, NAP_MIN_MS, NAP_MAX_MS);
+            } else if (res.motion.activity === "swimming") {
+              playSplash();
+              spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+              schedulePetRoam(pet.id, SWIM_MIN_MS, SWIM_MAX_MS);
+            } else {
+              schedulePetRoam(pet.id, 4500, 8800);
+            }
+          } else {
+            transferPlansRef.current.set(pet.id, res.plan);
+          }
+          const ui = toVisualUi(res.motion, res.activeRoom);
+          if (!sameVisualUi(petVisualUiRef.current[pet.id], ui)) {
+            uiUpdates[pet.id] = ui;
+            uiChanged = true;
+          }
+          continue;
+        }
+
+        // Autonomous cozy roaming per pet
+        const nextAt = nextRoamAtRef.current.get(pet.id) ?? 0;
+        if (
+          !reducedRef.current &&
+          !decorateModeRef.current &&
+          cur.queue.length === 0 &&
+          canAutoRoamFrom(cur.activity) &&
+          Date.now() >= nextAt
+        ) {
+          const choice = choosePetRoomBehavior(pet.species, pet.temperament, curRoom, {
+            bowlState: roomRef.current.bowl.state,
+            petMood: roomRef.current.petMood,
+            lastPoi: lastPoiRef.current.get(pet.id) ?? null,
+            hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+            inBed: cur.inBed,
+            inPond: cur.inPond,
+            extraObstacles: obstaclesByRoomRef.current[curRoom],
+          });
+          const profile = speciesProfile(pet.species, pet.temperament);
+          const planned = planWalkTo(cur, choice.target, {
+            room: curRoom,
+            speed: profile.walkSpeed,
+            onArrive: choice.arriveActivity,
+            arriveFacing: choice.arriveFacing,
+            targetPoi: choice.poi,
+            intoBed: choice.intoBed,
+            intoPond: choice.intoPond,
+            hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+            extraObstacles: obstaclesByRoomRef.current[curRoom],
+          });
+          walkCommandedRef.current.set(pet.id, false);
+          motionsRef.current.set(pet.id, planned);
+          if (choice.poi) lastPoiRef.current.set(pet.id, choice.poi);
+          schedulePetRoam(pet.id, 5200, 9500);
+          const ui = toVisualUi(planned, curRoom);
+          if (!sameVisualUi(petVisualUiRef.current[pet.id], ui)) {
+            uiUpdates[pet.id] = ui;
+            uiChanged = true;
+          }
+          continue;
+        }
+
+        // Step active walk / zoomies / climb
+        if (cur.queue.length > 0) {
+          const step = stepDuckMovement(cur, dt);
+          motionsRef.current.set(pet.id, step.state);
+          const wing = wingForRoom(curRoom);
+
+          if (step.moved && !reducedRef.current && !isInStairAlcove(step.state.pos, step.state.isClimbing, wing)) {
+            if (cur.isZooming) {
+              const acc = (sparkleAccumRef.current.get(pet.id) ?? 0) + step.distanceMoved;
+              if (acc >= 2.6) {
+                sparkleAccumRef.current.set(pet.id, 0);
+                pushParticles(
+                  setZoomSparkles,
+                  [{ id: Date.now() + Math.random(), wing, x: step.state.pos.x, y: step.state.pos.y - 2.0 }],
+                  12,
+                  520,
+                );
+              } else {
+                sparkleAccumRef.current.set(pet.id, acc);
+              }
+            } else {
+              const acc = (dustAccumRef.current.get(pet.id) ?? 0) + step.distanceMoved;
+              if (acc >= 3.6) {
+                dustAccumRef.current.set(pet.id, 0);
+                const behind = step.state.facing === "right" ? -1.8 : 1.8;
+                pushParticles(
+                  setDust,
+                  [{ id: Date.now() + Math.random(), wing, x: step.state.pos.x + behind, y: step.state.pos.y - 0.25, dx: behind * 4 }],
+                  8,
+                  520,
+                );
+                if (walkCommandedRef.current.get(pet.id)) playFootstep();
+              } else {
+                dustAccumRef.current.set(pet.id, acc);
+              }
+            }
+          }
+
+          if (step.arrived) {
+            walkCommandedRef.current.set(pet.id, false);
+            if (step.state.activity === "eating") {
+              startEatingChoreography(pet.id, wing, Boolean(treatEatTargetRef.current.get(pet.id)));
+            } else if (step.state.activity === "napping") {
+              playNap();
+              schedulePetRoam(pet.id, NAP_MIN_MS, NAP_MAX_MS);
+            } else if (step.state.activity === "swimming") {
+              playSplash();
+              spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+              schedulePetRoam(pet.id, SWIM_MIN_MS, SWIM_MAX_MS);
+            } else if (step.finishedZoomies) {
+              triggerPetHappy(pet.id, 900);
+            } else {
+              schedulePetRoam(pet.id, 4500, 8800);
+            }
+          }
+
+          const ui = toVisualUi(step.state, curRoom);
+          if (!sameVisualUi(petVisualUiRef.current[pet.id], ui)) {
+            uiUpdates[pet.id] = ui;
+            uiChanged = true;
+          }
+        }
       }
-    },
-    [commitMotionUi, scheduleNextRoam],
-  );
 
-  const triggerZoomies = useCallback(() => {
-    if (isEggRef.current || hatchingRef.current || motionRef.current.isClimbing) return;
-    stopEating();
-    walkIsCommandedRef.current = true;
-    playZoomies();
-    const next = planZoomies(motionRef.current, duckRoomRef.current);
-    motionRef.current = next;
-    commitMotionUi(next);
-    triggerHappy(2400);
-    spawnHearts(5);
-    sayLocal("ZOOMIES!! *flap flap* ✨");
-    scheduleNextRoam(6500, 9500);
-    onPet();
-  }, [commitMotionUi, onPet, sayLocal, scheduleNextRoam, spawnHearts, stopEating, triggerHappy]);
+      // Soft pet-to-pet separation when multiple pets share a floor (throttled ~12Hz for smooth glide)
+      if (!drag && !decorateModeRef.current && nowMs - lastSepAtRef.current > 85) {
+        lastSepAtRef.current = nowMs;
+        for (const floorId of ROOM_IDS) {
+          const floorPets = petsList.filter((p) => {
+            const m = motionsRef.current.get(p.id);
+            const r = petRoomsRef.current.get(p.id) ?? p.room;
+            if (!m || r !== floorId) return false;
+            if (p.isStarter && (isStarterEggRef.current || hatchingRef.current)) return false;
+            if (m.isClimbing || m.inBed || m.inPond || m.activity === "eating" || m.isZooming) return false;
+            return true;
+          });
+          if (floorPets.length < 2) continue;
+          const sep = applyPetSeparation(
+            floorPets.map((p) => ({
+              id: p.id,
+              pos: motionsRef.current.get(p.id)!.pos,
+              species: p.species,
+            })),
+            floorId,
+            {
+              minDistance: 12.2,
+              strength: 0.22,
+              maxPush: 0.9,
+              obstacles: getActiveObstacles({
+                room: floorId,
+                hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+                includeBed: false,
+                extraObstacles: obstaclesByRoomRef.current[floorId],
+              }),
+            },
+          );
+          for (const adj of sep) {
+            const m = motionsRef.current.get(adj.id);
+            if (!m) continue;
+            if (Math.abs(adj.pos.x - m.pos.x) > 0.04 || Math.abs(adj.pos.y - m.pos.y) > 0.04) {
+              motionsRef.current.set(adj.id, { ...m, pos: adj.pos });
+            }
+          }
+        }
+      }
 
-  // Parent reactions (stable lastHandled*Ref guards)
+      // Periodic cozy pet-to-pet pair scene (~every 45-90s when >= 2 pets share a room!)
+      if (!reducedRef.current && !decorateModeRef.current && Date.now() >= nextPairSceneAtRef.current) {
+        nextPairSceneAtRef.current = Date.now() + nextPairSceneDelayMs();
+        for (const floorId of ROOM_IDS) {
+          const roommates = petsList.filter(
+            (p) => (petRoomsRef.current.get(p.id) ?? p.room) === floorId && !(p.isStarter && p.stage === "egg"),
+          );
+          if (roommates.length < 2) continue;
+          const scene = pickPairScene(
+            roommates.map((p) => ({
+              id: p.id,
+              species: p.species,
+              temperament: p.temperament,
+              name: petLabel(p),
+              pos: motionsRef.current.get(p.id)?.pos,
+              activity: motionsRef.current.get(p.id)?.activity,
+            })),
+            Math.random,
+            floorId,
+          );
+          if (!scene) continue;
+          const actor = roommates.find((p) => p.id === scene.actorId);
+          const target = roommates.find((p) => p.id === scene.targetId);
+          const targetPos = target ? motionsRef.current.get(target.id)?.pos : null;
+          if (actor && target && targetPos) {
+            const meet = clampToRoomFloor({ x: targetPos.x + 8, y: targetPos.y }, floorId, obstaclesByRoomRef.current[floorId]);
+            const curActor = motionsRef.current.get(actor.id);
+            if (curActor && !curActor.isClimbing && !curActor.inBed && !curActor.inPond) {
+              motionsRef.current.set(
+                actor.id,
+                planWalkTo(curActor, meet, {
+                  room: floorId,
+                  speed: speciesProfile(actor.species, actor.temperament).walkSpeed,
+                  onArrive: scene.kind === "nap_beside" ? "napping" : "idle",
+                  arriveFacing: meet.x >= targetPos.x ? "left" : "right",
+                  hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+                  extraObstacles: obstaclesByRoomRef.current[floorId],
+                }),
+              );
+              spawnPetHearts(actor.id, 2);
+              spawnPetHearts(target.id, 2);
+              if (scene.kind === "nose_boop" || scene.kind === "share_snack" || scene.kind === "corgi_greets_yard") {
+                sayLocal(`${petLabel(actor)} ${scene.line}!`);
+              }
+            }
+          }
+          break;
+        }
+      }
+
+      if (uiChanged) {
+        const merged = { ...petVisualUiRef.current, ...uiUpdates };
+        petVisualUiRef.current = merged;
+        setPetVisualUi(merged);
+      }
+
+      syncAllPetDom();
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    pushParticles,
+    sayLocal,
+    schedulePetRoam,
+    spawnArrivalPuff,
+    spawnPetHearts,
+    spawnSplashes,
+    startEatingChoreography,
+    syncAllPetDom,
+    triggerPetHappy,
+  ]);
+
+  // Parent reactions
   useEffect(() => {
     if (!shouldHandleKeyBump(reactKey, lastHandledReactKeyRef.current)) return;
     lastHandledReactKeyRef.current = reactKey;
-    triggerHappy(2200);
-  }, [reactKey, triggerHappy]);
+    triggerPetHappy(selectedPetIdRef.current, 2200);
+  }, [reactKey, triggerPetHappy]);
 
   useEffect(() => {
     if (!shouldHandleKeyBump(confettiKey, lastHandledConfettiKeyRef.current)) return;
@@ -1575,42 +2272,32 @@ export function IsometricRoomStage({
   useEffect(() => {
     if (!shouldHandleKeyBump(feedReactKey, lastHandledFeedKeyRef.current)) return;
     lastHandledFeedKeyRef.current = feedReactKey;
-    if (isEggRef.current || hatchingRef.current) return;
+    if (isStarterEggRef.current || hatchingRef.current) return;
     setBowlMenuOpen(false);
-    if (duckRoomRef.current !== "living") {
-      pendingArrivalRef.current = { room: "living", intent: { kind: "bowl", munch: true } };
+    const sid = starterPet.id;
+    const curRoom = petRoomsRef.current.get(sid) ?? starterPet.room;
+    if (curRoom !== "living") {
+      requestMovePet(sid, "living", { kind: "bowl", munch: true });
       return;
     }
-    commandWalk(
+    commandPetWalk(
+      sid,
       POIS.bowl,
-      {
-        room: "living",
-        speed: RUN_SPEED,
-        onArrive: "eating",
-        arriveFacing: "left",
-        targetPoi: "bowl",
-      },
+      { room: "living", speed: RUN_SPEED, onArrive: "eating", arriveFacing: "left", targetPoi: "bowl" },
       true,
     );
-  }, [commandWalk, feedReactKey]);
+  }, [commandPetWalk, feedReactKey, requestMovePet, starterPet.id, starterPet.room]);
 
-  // Escape, outside pointerdown, and scroll close the 1F bowl bubble menu cleanly.
-  // Only mark outside dismissal when hitting the floor/background (never interactive controls!),
-  // and auto-clear after the click cycle so the very next floor tap is NEVER swallowed.
+  // Bowl menu outside-click, Escape, and scroll dismissal
   useEffect(() => {
     if (!bowlMenuOpen) return;
-    bowlMenuDismissedByOutsideRef.current = false;
+    bowlMenuDismissedRef.current = false;
     const clearDismissFlag = () => {
-      bowlMenuDismissedByOutsideRef.current = false;
-      if (bowlDismissResetTimerRef.current) {
-        clearTimeout(bowlDismissResetTimerRef.current);
-        bowlDismissResetTimerRef.current = null;
+      bowlMenuDismissedRef.current = false;
+      if (bowlDismissTimerRef.current) {
+        clearTimeout(bowlDismissTimerRef.current);
+        bowlDismissTimerRef.current = null;
       }
-    };
-    const scheduleClearAfterGesture = () => {
-      window.removeEventListener("pointerup", scheduleClearAfterGesture);
-      window.removeEventListener("pointercancel", scheduleClearAfterGesture);
-      setTimeout(clearDismissFlag, 0);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setBowlMenuOpen(false);
@@ -1621,19 +2308,12 @@ export function IsometricRoomStage({
       if (bowlMenuRef.current?.contains(target) || bowlBtnRef.current?.contains(target)) return;
       const hitInteractive =
         target instanceof Element &&
-        Boolean(
-          target.closest(
-            'button, a, input, select, textarea, [role="button"], [role="dialog"], [data-duck-exp-plate], [data-duck-hitbox], [data-portal], [data-window-clock], [data-calendar-badge], [data-prompt-envelope], [data-bowl-care-pips], [data-garden-pond], [data-decor-slot-badge]',
-          ),
-        );
+        Boolean(target.closest('button, a, input, [role="button"], [role="dialog"], [data-pet-hitbox], [data-portal]'));
       if (!hitInteractive) {
-        bowlMenuDismissedByOutsideRef.current = true;
-        if (bowlDismissResetTimerRef.current) clearTimeout(bowlDismissResetTimerRef.current);
-        bowlDismissResetTimerRef.current = setTimeout(clearDismissFlag, 600);
-        window.removeEventListener("pointerup", scheduleClearAfterGesture);
-        window.removeEventListener("pointercancel", scheduleClearAfterGesture);
-        window.addEventListener("pointerup", scheduleClearAfterGesture, { once: true });
-        window.addEventListener("pointercancel", scheduleClearAfterGesture, { once: true });
+        bowlMenuDismissedRef.current = true;
+        if (bowlDismissTimerRef.current) clearTimeout(bowlDismissTimerRef.current);
+        bowlDismissTimerRef.current = setTimeout(clearDismissFlag, 600);
+        window.addEventListener("pointerup", () => setTimeout(clearDismissFlag, 0), { once: true });
       }
       setBowlMenuOpen(false);
     };
@@ -1649,186 +2329,44 @@ export function IsometricRoomStage({
     };
   }, [bowlMenuOpen, scrollContainerRef]);
 
-  // Ensure any faded badges / dismiss timer are cleaned up on unmount
+  // Cleanup timers on unmount
   useEffect(() => {
     return () => {
-      if (bowlDismissResetTimerRef.current) {
-        clearTimeout(bowlDismissResetTimerRef.current);
-        bowlDismissResetTimerRef.current = null;
-      }
-      for (const el of fadedBadgesRef.current) {
-        el.style.opacity = "";
-      }
+      for (const t of eatTimersRef.current.values()) clearTimeout(t);
+      for (const iv of munchIntervalsRef.current.values()) clearInterval(iv);
+      for (const t of petHappyTimersRef.current.values()) clearTimeout(t);
+      if (holdPourTimerRef.current) clearTimeout(holdPourTimerRef.current);
+      if (holdPourRafRef.current) cancelAnimationFrame(holdPourRafRef.current);
+      if (petLongPressRef.current) clearTimeout(petLongPressRef.current);
+      if (floorLongPressRef.current) clearTimeout(floorLongPressRef.current);
+      if (bowlDismissTimerRef.current) clearTimeout(bowlDismissTimerRef.current);
+      if (plateResetTimerRef.current) clearTimeout(plateResetTimerRef.current);
+      if (splashIntervalRef.current) clearInterval(splashIntervalRef.current);
+      for (const el of fadedBadgesRef.current) el.style.opacity = "";
       fadedBadgesRef.current.clear();
     };
   }, []);
 
-  // Cleanup timers & cancel floor long-press whenever scroll container scrolls
-  useEffect(() => {
-    const scroller = scrollContainerRef.current;
-    const cancelFloorPress = () => {
-      if (floorLongPressRef.current) {
-        clearTimeout(floorLongPressRef.current);
-        floorLongPressRef.current = null;
+  // -------------------- Speech Bubble Selection --------------------
+
+  const normalizedParentSpeech: StageSpeechInput | null = speech
+    ? {
+        text: speech.text,
+        key: speech.key,
+        cta:
+          speech.cta === "shop"
+            ? { kind: "shop", label: "Shop & Wardrobe 🛍️" }
+            : speech.cta === "decorate"
+              ? { kind: "decorate", label: "Decorate 🪄" }
+              : speech.cta === "journey"
+                ? { kind: "journey", label: "Journey 🗺️" }
+                : undefined,
       }
-      floorDownRef.current = null;
-    };
-    scroller?.addEventListener("scroll", cancelFloorPress, { passive: true });
-    return () => {
-      scroller?.removeEventListener("scroll", cancelFloorPress);
-      if (happyTimerRef.current) clearTimeout(happyTimerRef.current);
-      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-      if (floorLongPressRef.current) clearTimeout(floorLongPressRef.current);
-      if (splashIntervalRef.current) clearInterval(splashIntervalRef.current);
-      stopEating();
-    };
-  }, [scrollContainerRef, stopEating]);
+    : null;
 
-  // Single frame-rate-independent rAF loop across the unified 3-story cottage!
-  useEffect(() => {
-    if (isEgg || hatching) {
-      const reset = createInitialDuckState(POIS.rug);
-      motionRef.current = reset;
-      commitMotionUi(reset);
-      return;
-    }
-
-    let rafId = 0;
-    let lastTime = performance.now();
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.08, (now - lastTime) / 1000);
-      lastTime = now;
-      const cur = motionRef.current;
-      const curRoom = duckRoomRef.current;
-
-      if (
-        !reducedRef.current &&
-        !decorateModeRef.current &&
-        cur.queue.length === 0 &&
-        canAutoRoamFrom(cur.activity) &&
-        Date.now() >= nextRoamAtRef.current
-      ) {
-        const wakingFromNap = cur.activity === "napping" && cur.inBed;
-        const hoppingOutOfPond = cur.activity === "swimming" && cur.inPond;
-        const choice = chooseNextRoomBehavior(curRoom, {
-          bowlState: roomRef.current.bowl.state,
-          petMood: roomRef.current.petMood,
-          lastPoi: lastPoiRef.current,
-          hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
-          inBed: cur.inBed,
-          inPond: cur.inPond,
-          extraObstacles: obstaclesByRoomRef.current[curRoom],
-        });
-        const planned = planWalkTo(cur, choice.target, {
-          room: curRoom,
-          speed: WALK_SPEED,
-          onArrive: choice.arriveActivity,
-          arriveFacing: choice.arriveFacing,
-          targetPoi: choice.poi,
-          intoBed: choice.intoBed,
-          intoPond: choice.intoPond,
-          hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
-          extraObstacles: obstaclesByRoomRef.current[curRoom],
-        });
-        walkIsCommandedRef.current = false;
-        motionRef.current = planned;
-        if (choice.poi) lastPoiRef.current = choice.poi;
-        if (wakingFromNap) sayLocal("*big stretch* Back on my feet! ☀️");
-        if (hoppingOutOfPond) sayLocal("*shake shake* All dry! 🦆");
-        commitMotionUi(planned);
-        scheduleNextRoam(5200, 9500);
-      } else if (cur.queue.length > 0) {
-        const step = stepDuckMovement(cur, dt);
-        motionRef.current = step.state;
-        syncDuckDomPosition(
-          step.state.pos,
-          step.state.activity === "napping" && step.state.inBed,
-          step.state.activity === "swimming" && step.state.inPond,
-          step.state.isClimbing,
-          step.state.activity,
-        );
-
-        const ui = toVisualUi(step.state);
-        if (!sameVisualUi(motionUiRef.current, ui)) {
-          motionUiRef.current = ui;
-          setMotionUi(ui);
-        }
-
-        if (step.moved && !reducedRef.current && !isInStairAlcove(step.state.pos, step.state.isClimbing)) {
-          if (cur.isZooming) {
-            sparkleAccumRef.current += step.distanceMoved;
-            if (sparkleAccumRef.current >= 2.2) {
-              sparkleAccumRef.current = 0;
-              const id = Date.now() + Math.random();
-              setZoomSparkles((prev) => [
-                ...prev.slice(-10),
-                { id, x: step.state.pos.x, y: step.state.pos.y - 2.0 },
-              ]);
-              setTimeout(() => setZoomSparkles((prev) => prev.filter((s) => s.id !== id)), 520);
-            }
-          } else {
-            dustAccumRef.current += step.distanceMoved;
-            if (dustAccumRef.current >= 3.2) {
-              dustAccumRef.current = 0;
-              const id = Date.now() + Math.random();
-              const behind = step.state.facing === "right" ? -1.8 : 1.8;
-              setDust((prev) => [
-                ...prev.slice(-6),
-                { id, x: step.state.pos.x + behind, y: step.state.pos.y - 0.25, dx: behind * 4 },
-              ]);
-              if (walkIsCommandedRef.current) playFootstep();
-              setTimeout(() => setDust((prev) => prev.filter((d) => d.id !== id)), 520);
-            }
-          }
-        }
-
-        if (step.arrived) {
-          walkIsCommandedRef.current = false;
-          if (cur.isClimbing) {
-            spawnArrivalPuff(step.state.pos.x, step.state.pos.y - 1.5);
-          }
-          if (step.state.activity === "eating") {
-            startEatingChoreography(Boolean(treatEatPosRef.current));
-          } else if (step.state.activity === "napping") {
-            playNap();
-            sayLocal("*curls up in the straw bed* zZz");
-            scheduleNextRoam(NAP_MIN_MS, NAP_MAX_MS);
-          } else if (step.state.activity === "swimming") {
-            playSplash();
-            spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-            sayLocal(SWIM_LINES[Math.floor(Math.random() * SWIM_LINES.length)]!);
-            scheduleNextRoam(SWIM_MIN_MS, SWIM_MAX_MS);
-          } else if (step.finishedZoomies) {
-            triggerHappy(900);
-          } else {
-            scheduleNextRoam(4500, 8800);
-          }
-        }
-      }
-
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [
-    commitMotionUi,
-    hatching,
-    isEgg,
-    sayLocal,
-    scheduleNextRoam,
-    spawnArrivalPuff,
-    spawnSplashes,
-    startEatingChoreography,
-    syncDuckDomPosition,
-    triggerHappy,
-  ]);
-
-  // Speech bubble selection (newest of parent line or local interaction line wins)
   const lastSeenSpeechKeyRef = useRef<number>(speech?.key ?? 0);
-  const transient = [speech, localSpeech]
-    .filter((s): s is { text: string; key: number; cta?: SpeechCta } => s !== null)
+  const transient = [normalizedParentSpeech, localSpeech]
+    .filter((s): s is StageSpeechInput => s !== null)
     .sort((a, b) => b.key - a.key)[0];
   const [transientVisible, setTransientVisible] = useState(false);
   useEffect(() => {
@@ -1836,111 +2374,237 @@ export function IsometricRoomStage({
     if (transient.key <= lastSeenSpeechKeyRef.current) return;
     lastSeenSpeechKeyRef.current = transient.key;
     setTransientVisible(true);
-    const t = setTimeout(() => setTransientVisible(false), transient.cta ? 5600 : 4200);
+    const t = setTimeout(() => setTransientVisible(false), transient.cta ? 6200 : 4200);
     return () => clearTimeout(t);
   }, [transient?.key]);
 
+  const selUi = petVisualUi[selectedPet.id];
+  const selVisualRoom: RoomId = selUi?.visualRoom ?? effectiveSelectedRoom;
+  const selVisualWing: WingId = wingForRoom(selVisualRoom);
+
   const defaultLine = (() => {
     if (hatching) return "*crack... crack...* 🐣";
-    if (stage === "egg") return `Warm me together! ${couple.eggWarmedBy.length}/2 🥚`;
-    if (motionUi.isClimbing && motionUi.climbingToRoom) {
-      return `Climbing to ${ROOMS[motionUi.climbingToRoom].label}… 🐾`;
+    if (isStarterEgg && selectedPet.isStarter) return `Warm me together! ${couple.eggWarmedBy.length}/2 🥚`;
+    if (selUi?.isClimbing && selUi.climbingToRoom) {
+      return `Heading to ${ROOMS[selUi.climbingToRoom].label}… 🐾`;
     }
-    if (effectiveDuckRoom === "loft") return "Tap desk, trunk, or map! 📖";
-    if (effectiveDuckRoom === "garden") {
-      return motionUi.activity === "swimming"
-        ? "*splash splash!* Floating in the pond! 💧"
-        : "Tap the pond for a swim! 🦆";
+    if (selectedPet.species === "cat") return catFlashback ? "Tap me for a throwback! 📔" : "*soft purr loaf* 🐾";
+    if (selectedPet.species === "bunny") {
+      const pendingGift = hiddenGifts.find((g) => g.isForViewer && !g.foundAt);
+      if (pendingGift) return `Psst! Surprise in ${ROOMS[pendingGift.room].label} 🎁`;
+      return latestPartnerNote ? `${latestPartnerNote.partnerName}: “${latestPartnerNote.note}”` : "Ready to deliver mail! 💌";
     }
-    if (motionUi.activity === "napping") return "*soft snores in the straw bed* zZz";
+    if (selectedPet.species === "frog") {
+      const pw = house?.weather?.partner;
+      if (pw) return `${otherPartner.cityLabel}: ${pw.label}${pw.tempC !== null ? ` ${pw.tempC}°C` : ""} ${weatherEmoji(pw.kind, isDaylightTime(formatClock(now, otherPartner.timezone)))}`;
+      return `${otherFirstName} is ${otherPartner.awakeStatus}! 🐸`;
+    }
+    if (selectedPet.species === "corgi") return "Woof! Feast tray is ready to fill! 🧺";
+    if (selVisualRoom === "loft") return "Tap desk, trunk, or map! 📖";
+    if (selVisualRoom === "garden") {
+      return selUi?.activity === "swimming" ? "*splash splash!* Floating in the pond! 💧" : "Tap the pond for a swim! 🦆";
+    }
+    if (selVisualRoom === "courtyard") return "Sunny yard! Check mailbox or lawn 🌻";
+    if (selVisualRoom === "kitchen") return `Pantry has ${pantryTreats.length} treat${pantryTreats.length === 1 ? "" : "s"}! 🍳`;
+    if (selVisualRoom === "observatory") return "Tap the telescope to view chapters! 🔭";
+    if (selUi?.activity === "napping") return "*soft snores in the straw bed* zZz";
     if (latestPartnerNote) return `${latestPartnerNote.partnerName}: “${latestPartnerNote.note}”`;
     if (petMood === "hibernating") return "Zzz... a check-in would wake me up.";
     if (petMood === "sleepy") return "*yawn* I missed you two...";
-    if (petMood === "waiting") {
-      return bowl.youFed ? "Half a bowl! Waiting for the other half." : "Tap my bowl for a snack! 🥣";
-    }
+    if (petMood === "waiting") return bowl.youFed ? "Half a bowl! Waiting for the other half." : "Hold bowl to pour, or tap! 🥣";
     return countdown.dialogue;
   })();
+
   const bubbleText = transientVisible && transient ? transient.text : defaultLine;
   const bubbleCta = transientVisible && transient?.cta ? transient.cta : null;
-  const bubbleKey = transientVisible && transient ? `t${transient.key}` : `d${defaultLine}`;
+  const bubbleKey = transientVisible && transient ? `t${transient.key}` : `d${selectedPet.id}:${defaultLine}`;
 
-  // Re-measure bubble dimensions once per text change (never per walk frame!) and re-place immediately before paint
   useLayoutEffect(() => {
-    measureLayoutCache();
-    const pos = isEgg || hatching ? { x: POIS.rug.x, y: POIS.rug.y } : motionRef.current.pos;
-    syncDuckDomPosition(
-      pos,
-      motionUiRef.current.activity === "napping" && motionUiRef.current.inBed,
-      motionUiRef.current.activity === "swimming" && motionUiRef.current.inPond,
-      motionUiRef.current.isClimbing,
-      motionUiRef.current.activity,
-    );
-  }, [bubbleKey, hatching, isEgg, measureLayoutCache, syncDuckDomPosition]);
+    measureWingLayout(selVisualWing);
+    syncAllPetDom();
+  }, [bubbleKey, selVisualWing, measureWingLayout, syncAllPetDom]);
 
-  const isWalking = motionUi.activity === "walking";
-  const isEating = motionUi.activity === "eating";
-  const isClimbing = motionUi.isClimbing;
-  const isNapping = effectiveDuckRoom === "living" && motionUi.activity === "napping" && motionUi.inBed;
-  const isSwimming = effectiveDuckRoom === "garden" && motionUi.activity === "swimming" && motionUi.inPond;
-  const isZooming = motionUi.activity === "zoomies";
-  const sleepy = !isEgg && !happy && !isSwimming && !isClimbing && (isNapping || petMood === "sleepy" || petMood === "hibernating");
-  const pose: DuckPose = happy || isZooming || isSwimming ? "happy" : "idle";
+  // -------------------- Species House Jobs & Pet Interactions --------------------
 
-  // -------------------- Direct Duck / Egg Pointer & Keyboard Interactions --------------------
+  const triggerPetZoomies = useCallback(
+    (petId: string) => {
+      const pet = allPetsRef.current.find((p) => p.id === petId);
+      if (!pet || (pet.isStarter && (isStarterEggRef.current || hatchingRef.current))) return;
+      const cur = motionsRef.current.get(petId);
+      const curRoom = petRoomsRef.current.get(petId) ?? pet.room;
+      if (!cur || cur.isClimbing) return;
+      stopEating(petId);
+      transferPlansRef.current.delete(petId);
+      walkCommandedRef.current.set(petId, true);
+      playZoomies();
+      const next = planZoomies(cur, curRoom);
+      motionsRef.current.set(petId, next);
+      commitPetUi(petId, next, curRoom);
+      triggerPetHappy(petId, 2400);
+      spawnPetHearts(petId, 5);
+      sayLocal(`ZOOMIES from ${petLabel(pet)}!! ✨`);
+      schedulePetRoam(petId, 6500, 9500);
+      if (pet.isStarter) onPet();
+    },
+    [commitPetUi, onPet, sayLocal, schedulePetRoam, spawnPetHearts, stopEating, triggerPetHappy],
+  );
 
-  const handleDuckSimpleTap = useCallback(
-    (tapRoomX?: number) => {
-      tapCountRef.current += 1;
+  const handlePetSimpleTap = useCallback(
+    (pet: PetDTO, tapWingX?: number) => {
+      const count = (tapCountRef.current.get(pet.id) ?? 0) + 1;
+      tapCountRef.current.set(pet.id, count);
       setBowlMenuOpen(false);
+      selectPet(pet.id);
 
-      if (isEgg) {
+      const petIsEgg = pet.isStarter && (isStarterEggRef.current || hatchingRef.current);
+      if (petIsEgg) {
         playEggWiggle();
         spawnEmbers();
-        setHopKey((k) => k + 1);
-        sayLocal(EGG_LINES[tapCountRef.current % EGG_LINES.length] ?? "*wiggle*");
+        setPetHopKeys((prev) => ({ ...prev, [pet.id]: (prev[pet.id] ?? 0) + 1 }));
+        sayLocal(EGG_LINES[count % EGG_LINES.length] ?? "*wiggle*");
         return;
       }
 
-      if (motionRef.current.activity === "napping" || motionRef.current.inBed) {
-        playChirp();
-        commandWalk(POIS.rug, { room: "living", speed: WALK_SPEED, onArrive: "idle", targetPoi: "rug" }, true);
-        triggerHappy(1200);
-        spawnHearts(2);
+      const cur = motionsRef.current.get(pet.id);
+      const curRoom = petRoomsRef.current.get(pet.id) ?? pet.room;
+      if (armedTreatId) {
+        const curPos = motionsRef.current.get(pet.id)?.pos ?? roomHomePoint(curRoom);
+        handleTreatDropOnFloor(wingForRoom(curRoom), curRoom, curPos, armedTreatId);
+        return;
+      }
+      if (cur && !cur.isClimbing && !cur.inBed && !cur.inPond && tapWingX !== undefined) {
+        const facing: Facing = tapWingX > cur.pos.x ? "right" : "left";
+        motionsRef.current.set(pet.id, { ...cur, queue: [], activity: "idle", facing, isZooming: false });
+        commitPetUi(pet.id, motionsRef.current.get(pet.id)!, curRoom);
+      }
+
+      playPetVoice(pet.species);
+      spawnPetHearts(pet.id, 3);
+      triggerPetHappy(pet.id, 1500);
+
+      // Species House Jobs!
+      if (pet.species === "cat") {
+        if (catFlashback) {
+          sayLocal(
+            `Remember this day? “${catFlashback.title}” 📔`,
+            { kind: "memories", label: "Open Memories 📔" },
+          );
+        } else {
+          sayLocal("Once you save photos or prompts, I'll bring back throwbacks! 📔", {
+            kind: "memories",
+            label: "Memories 📔",
+          });
+        }
+        return;
+      }
+
+      if (pet.species === "bunny") {
+        const unfoundGift = hiddenGifts.find((g) => g.isForViewer && !g.foundAt);
+        if (unfoundGift) {
+          sayLocal(
+            `Psst! I sniffed a hidden gift in ${ROOMS[unfoundGift.room].label}… 🎁`,
+            { kind: "gifts", label: "Hide a Gift 🎁" },
+          );
+        } else if (latestPartnerNote) {
+          sayLocal(`${latestPartnerNote.partnerName}: “${latestPartnerNote.note}” 💌`, {
+            kind: "memories",
+            label: "All Mail 📔",
+          });
+        } else {
+          sayLocal("No mail yet! Want to hide a secret note for later? 🐰", {
+            kind: "gifts",
+            label: "Hide a Gift 🎁",
+          });
+        }
+        return;
+      }
+
+      if (pet.species === "frog") {
+        const partnerWeather = house?.weather?.partner;
+        const partnerTime = formatClock(now, otherPartner.timezone);
+        const pDay = isDaylightTime(partnerTime);
+        if (otherPartner.awakeStatus === "asleep") {
+          sayLocal(`${otherFirstName} is asleep in ${otherPartner.cityLabel} 🌙 (${partnerTime})`);
+        } else if (partnerWeather) {
+          const temp = partnerWeather.tempC !== null ? ` (${partnerWeather.tempC}°C)` : "";
+          sayLocal(
+            `It's ${partnerWeather.label.toLowerCase()} in ${partnerWeather.cityLabel}${temp} ${weatherEmoji(partnerWeather.kind, pDay)}`,
+          );
+        } else {
+          sayLocal(`${otherPartner.cityLabel} · ${partnerTime} — ${otherFirstName} is awake! 🐸`);
+        }
+        return;
+      }
+
+      if (pet.species === "corgi") {
+        const didZoom = count % 3 === 0;
+        if (didZoom) triggerPetZoomies(pet.id);
+        sayLocal(
+          house?.feastTray
+            ? didZoom
+              ? "ZOOMIES!! There's a feast tray waiting in the yard! 🧺"
+              : "Woof! There's a feast tray waiting in the yard! 🧺"
+            : didZoom
+              ? "ZOOMIES!! Ready for a cozy Pantry Feast? 🧺"
+              : "Woof! Want to start a cozy Pantry Feast together? 🧺",
+          { kind: "pantry", label: "Pantry & Feast 🧺" },
+        );
+        return;
+      }
+
+      // Starter Duck
+      if (cur?.inBed) {
+        commandPetWalk(pet.id, POIS.rug, { room: "living", speed: WALK_SPEED, onArrive: "idle", targetPoi: "rug" }, true);
         sayLocal("*big wing stretch* I'm awake! ☀️");
-        return;
-      }
-
-      if (motionRef.current.activity === "swimming" || motionRef.current.inPond) {
-        playSplash();
-        spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-        spawnHearts(2);
-        triggerHappy(1200);
-        sayLocal(SWIM_LINES[tapCountRef.current % SWIM_LINES.length]!);
         onPet();
         return;
       }
-
-      pauseAndFace(tapRoomX);
-      playQuack();
-      spawnHearts(2);
-      sayLocal(PET_LINES[tapCountRef.current % PET_LINES.length] ?? "Quack!");
-      triggerHappy(1400);
+      if (cur?.inPond) {
+        playSplash();
+        spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+        sayLocal(SWIM_LINES[count % SWIM_LINES.length]!);
+        onPet();
+        return;
+      }
+      const lines = PET_LINES_BY_SPECIES.duck!;
+      sayLocal(lines[count % lines.length] ?? "Quack! 💛");
       onPet();
     },
-    [commandWalk, isEgg, onPet, pauseAndFace, sayLocal, spawnEmbers, spawnHearts, spawnSplashes, triggerHappy],
+    [
+      catFlashback,
+      commandPetWalk,
+      commitPetUi,
+      hiddenGifts,
+      house?.feastTray,
+      house?.weather?.partner,
+      latestPartnerNote,
+      now,
+      onPet,
+      otherFirstName,
+      otherPartner.awakeStatus,
+      otherPartner.cityLabel,
+      otherPartner.timezone,
+      sayLocal,
+      selectPet,
+      spawnEmbers,
+      spawnPetHearts,
+      spawnSplashes,
+      triggerPetHappy,
+      triggerPetZoomies,
+    ],
   );
 
-  const onDuckPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+  const onPetPointerDown = (pet: PetDTO) => (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (decorateModeRef.current) return;
     e.stopPropagation();
     if (e.button !== 0 && e.pointerType === "mouse") return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // Ignore synthetic events without capture support.
+      // Ignore synthetic events without pointer capture.
     }
-    pointerDownRef.current = {
+    petPointerRef.current = {
+      petId: pet.id,
       id: e.pointerId,
       x: e.clientX,
       y: e.clientY,
@@ -1950,26 +2614,24 @@ export function IsometricRoomStage({
       reversals: 0,
       triggeredRub: false,
       triggeredLong: false,
-      downAt: Date.now(),
     };
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    if (!isEgg && !hatching) {
-      longPressTimerRef.current = setTimeout(() => {
-        const p = pointerDownRef.current;
-        if (!p || p.triggeredRub) return;
+    if (petLongPressRef.current) clearTimeout(petLongPressRef.current);
+    if (!(pet.isStarter && (isStarterEggRef.current || hatchingRef.current))) {
+      petLongPressRef.current = setTimeout(() => {
+        const p = petPointerRef.current;
+        if (!p || p.petId !== pet.id || p.triggeredRub) return;
         p.triggeredLong = true;
-        triggerZoomies();
+        triggerPetZoomies(pet.id);
       }, 450);
     }
   };
 
-  const onDuckPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    const p = pointerDownRef.current;
-    if (!p || p.id !== e.pointerId) return;
-    const distFromStart = Math.hypot(e.clientX - p.x, e.clientY - p.y);
-    if (distFromStart > 12 && longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
+  const onPetPointerMove = (pet: PetDTO) => (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const p = petPointerRef.current;
+    if (!p || p.petId !== pet.id || p.id !== e.pointerId) return;
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 12 && petLongPressRef.current) {
+      clearTimeout(petLongPressRef.current);
+      petLongPressRef.current = null;
     }
     const dx = e.clientX - p.lastX;
     if (Math.abs(dx) < 2) return;
@@ -1978,72 +2640,64 @@ export function IsometricRoomStage({
     if (p.lastDir !== 0 && dir !== p.lastDir) p.reversals += 1;
     p.lastDir = dir;
     p.lastX = e.clientX;
-
-    if (p.travel > 12 && longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-
     if (!p.triggeredRub && p.travel >= 42 && (p.reversals >= 1 || p.travel >= 70)) {
       p.triggeredRub = true;
-      if (isEgg) {
+      selectPet(pet.id);
+      if (pet.isStarter && isStarterEggRef.current) {
         playEggWiggle();
         spawnEmbers();
-        setHopKey((k) => k + 1);
+        setPetHopKeys((prev) => ({ ...prev, [pet.id]: (prev[pet.id] ?? 0) + 1 }));
         sayLocal("So toasty warm!! Keep rubbing 🥚🔥");
         return;
       }
-      const plane = cottagePlaneRef.current;
-      const tapRoomX = plane ? pointerToCottagePct(e, plane).x : undefined;
-      pauseAndFace(tapRoomX);
       playChirp();
-      spawnHearts(6);
-      triggerHappy(2200);
-      sayLocal("Mmm, right behind the feathers! 💛");
-      onPet();
+      spawnPetHearts(pet.id, 6);
+      triggerPetHappy(pet.id, 2200);
+      sayLocal(`Mmm, ${petLabel(pet)} loves ear rubs! 💛`);
+      if (pet.isStarter) onPet();
     }
   };
 
-  const onDuckPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+  const onPetPointerUp = (pet: PetDTO) => (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (decorateModeRef.current) return;
     e.stopPropagation();
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
+    if (petLongPressRef.current) {
+      clearTimeout(petLongPressRef.current);
+      petLongPressRef.current = null;
     }
-    const p = pointerDownRef.current;
-    pointerDownRef.current = null;
-    if (!p || p.id !== e.pointerId) return;
+    const p = petPointerRef.current;
+    petPointerRef.current = null;
+    if (!p || p.petId !== pet.id || p.id !== e.pointerId) return;
     if (p.triggeredRub || p.triggeredLong) return;
-    const moved = Math.hypot(e.clientX - p.x, e.clientY - p.y);
-    if (moved > 12 || p.travel > 12) return;
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 12 || p.travel > 12) return;
 
-    const plane = cottagePlaneRef.current;
-    const tapRoomX = plane ? pointerToCottagePct(e, plane).x : undefined;
-    const now = Date.now();
-    if (!isEgg && !hatching && now - lastDuckTapAtRef.current < 320) {
-      lastDuckTapAtRef.current = 0;
-      triggerZoomies();
+    const wing = wingForRoom(petRoomsRef.current.get(pet.id) ?? pet.room);
+    const plane = wingPlaneRefs.current[wing];
+    const tapWingX = plane ? pointerToWingPct(e, plane).x : undefined;
+    const nowTs = Date.now();
+    if (
+      !(pet.isStarter && (isStarterEggRef.current || hatchingRef.current)) &&
+      lastPetTapRef.current.petId === pet.id &&
+      nowTs - lastPetTapRef.current.at < 320
+    ) {
+      lastPetTapRef.current = { petId: "", at: 0 };
+      triggerPetZoomies(pet.id);
       return;
     }
-    lastDuckTapAtRef.current = now;
-    handleDuckSimpleTap(tapRoomX);
+    lastPetTapRef.current = { petId: pet.id, at: nowTs };
+    lastPetPointerUpAtRef.current = nowTs;
+    handlePetSimpleTap(pet, tapWingX);
   };
 
-  const onDuckPointerCancel = () => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
+  const onPetPointerCancel = () => {
+    if (petLongPressRef.current) {
+      clearTimeout(petLongPressRef.current);
+      petLongPressRef.current = null;
     }
-    pointerDownRef.current = null;
+    petPointerRef.current = null;
   };
 
-  const onDuckClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
-    if (decorateModeRef.current || e.detail !== 0) return;
-    handleDuckSimpleTap();
-  };
-
-  // -------------------- Scroll-Safe Cottage Floor Tap & Long-Press to Decorate --------------------
+  // -------------------- Floor Tap / Long-Press to Decorate / Cross-Wing Swipe --------------------
 
   const clearFloorLongPress = useCallback(() => {
     if (floorLongPressRef.current) {
@@ -2052,31 +2706,109 @@ export function IsometricRoomStage({
     }
   }, []);
 
-  const onCottagePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const handleTreatDropOnFloor = useCallback(
+    (wing: WingId, floorId: RoomId, raw: Point, treatId: string | null) => {
+      const obstacles = getActiveObstacles({
+        room: floorId,
+        hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+        includeBed: false,
+        extraObstacles: obstaclesByRoomRef.current[floorId],
+      });
+      const landing = clampToRoomFloor(raw, floorId, obstacles);
+      const id = Date.now() + Math.random();
+      setTossedTreat({ id, wing, x: landing.x, y: landing.y });
+      playChirp();
+
+      // Choose nearest hatched pet on that floor (or selected pet if none on that floor)
+      const candidates = allPetsRef.current.filter(
+        (p) => (petRoomsRef.current.get(p.id) ?? p.room) === floorId && !(p.isStarter && isStarterEggRef.current),
+      );
+      let eater = candidates[0] ?? selectedPet;
+      if (candidates.length > 1) {
+        let bestDist = Infinity;
+        for (const c of candidates) {
+          const m = motionsRef.current.get(c.id);
+          if (!m) continue;
+          const d = visualDistance(m.pos, landing);
+          if (d < bestDist) {
+            bestDist = d;
+            eater = c;
+          }
+        }
+      }
+      if (!eater || (eater.isStarter && isStarterEggRef.current)) return;
+
+      const treatObj = treatId ? pantryTreats.find((t) => t.id === treatId) : null;
+      sayLocal(
+        treatObj
+          ? `Tossed ${TREAT_META[treatObj.treatType].label} to ${petLabel(eater)}! 🧺`
+          : `Ooh! A tossed treat for ${petLabel(eater)}! 🌾`,
+      );
+      if ((petRoomsRef.current.get(eater.id) ?? eater.room) !== floorId) {
+        requestMovePet(eater.id, floorId, { kind: "walk", point: landing, arriveActivity: "eating" });
+        return;
+      }
+      commandPetWalk(
+        eater.id,
+        landing,
+        {
+          room: floorId,
+          speed: RUN_SPEED,
+          onArrive: "eating",
+          arriveFacing: landing.x >= (motionsRef.current.get(eater.id)?.pos.x ?? 50) ? "right" : "left",
+          targetPoi: null,
+          treatPos: { x: landing.x, y: landing.y - 0.8 },
+          treatId,
+        },
+        true,
+      );
+    },
+    [commandPetWalk, pantryTreats, requestMovePet, sayLocal, selectedPet],
+  );
+
+  const onWingPointerDown = (wing: WingId) => (e: ReactPointerEvent<HTMLDivElement>) => {
     if (decorateModeRef.current) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (bowlMenuDismissedByOutsideRef.current) {
-      bowlMenuDismissedByOutsideRef.current = false;
-      floorDownRef.current = null;
+    if (bowlMenuDismissedRef.current) {
+      bowlMenuDismissedRef.current = false;
       clearFloorLongPress();
       return;
     }
+
+    // Track horizontal wing swipe in single-wing mode
+    if (!sideBySideRef.current && !dragTreatRef.current && !armedTreatId) {
+      swipeStartRef.current = { x: e.clientX, y: e.clientY, active: true };
+    }
+
     if (e.target !== e.currentTarget && (e.target as HTMLElement).dataset.floorLayer !== "true") {
       return;
     }
+
+    // If a pantry treat is armed for tossing, drag preview immediately!
+    if (armedTreatId) {
+      const plane = wingPlaneRefs.current[wing];
+      if (plane) {
+        const pt = pointerToWingPct(e, plane);
+        const floorId = hitTestWingFloor(pt, wing);
+        if (floorId) {
+          setDragTreat({ wing, room: floorId, pos: pt, treatId: armedTreatId });
+        }
+      }
+      return;
+    }
+
     clearFloorLongPress();
-    const startX = e.clientX;
-    const startY = e.clientY;
     floorDownRef.current = {
+      wing,
       id: e.pointerId,
-      clientX: startX,
-      clientY: startY,
+      clientX: e.clientX,
+      clientY: e.clientY,
       downAt: Date.now(),
       triggeredLongPress: false,
     };
 
-    const plane = cottagePlaneRef.current;
-    if (plane && hitTestFloorTap(pointerToCottagePct(e, plane))) {
+    const plane = wingPlaneRefs.current[wing];
+    if (plane && hitTestWingFloor(pointerToWingPct(e, plane), wing)) {
       floorLongPressRef.current = setTimeout(() => {
         floorLongPressRef.current = null;
         const cur = floorDownRef.current;
@@ -2089,7 +2821,16 @@ export function IsometricRoomStage({
     }
   };
 
-  const onCottagePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const onWingPointerMove = (wing: WingId) => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (armedTreatId && dragTreatRef.current?.treatId === armedTreatId) {
+      const plane = wingPlaneRefs.current[wing];
+      if (plane) {
+        const pt = pointerToWingPct(e, plane);
+        const floorId = hitTestWingFloor(pt, wing);
+        if (floorId) setDragTreat({ wing, room: floorId, pos: pt, treatId: armedTreatId });
+      }
+      return;
+    }
     const start = floorDownRef.current;
     if (!start || start.id !== e.pointerId) return;
     if (Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) > 8) {
@@ -2097,29 +2838,66 @@ export function IsometricRoomStage({
     }
   };
 
-  const onCottagePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const onWingPointerUp = (wing: WingId) => (e: ReactPointerEvent<HTMLDivElement>) => {
     clearFloorLongPress();
-    if (bowlMenuDismissedByOutsideRef.current) {
-      bowlMenuDismissedByOutsideRef.current = false;
+
+    // Armed pantry treat drop anywhere across 6 rooms!
+    if (armedTreatId && dragTreatRef.current?.treatId === armedTreatId) {
+      const curDrag = dragTreatRef.current;
+      setDragTreat(null);
+      handleTreatDropOnFloor(curDrag.wing, curDrag.room, curDrag.pos, armedTreatId);
+      return;
+    }
+
+    // Check horizontal swipe between West Wing and East Wing (single-wing mobile mode)
+    const sw = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (sw && sw.active && !sideBySideRef.current && !dragTreatRef.current) {
+      const dx = e.clientX - sw.x;
+      const dy = e.clientY - sw.y;
+      if (Math.abs(dx) >= SWIPE_MIN_X && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        if (dx < 0 && activeWingRef.current === "cottage") {
+          playDoorStep();
+          changeWing("annex");
+          floorDownRef.current = null;
+          return;
+        }
+        if (dx > 0 && activeWingRef.current === "annex") {
+          playDoorStep();
+          changeWing("cottage");
+          floorDownRef.current = null;
+          return;
+        }
+      }
+    }
+
+    if (bowlMenuDismissedRef.current) {
+      bowlMenuDismissedRef.current = false;
       floorDownRef.current = null;
       return;
     }
     const start = floorDownRef.current;
     floorDownRef.current = null;
-    if (!start || start.id !== e.pointerId || decorateModeRef.current || start.triggeredLongPress) return;
+    if (!start || start.wing !== wing || start.id !== e.pointerId || decorateModeRef.current || start.triggeredLongPress) {
+      return;
+    }
     const elapsed = Date.now() - start.downAt;
     const moved = Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY);
-    // Strict scroll-safe threshold so vertical thumb scrolling never moves the duck!
     if (elapsed >= 350 || moved >= 10) return;
 
     setBowlMenuOpen(false);
-    const plane = cottagePlaneRef.current;
+    const plane = wingPlaneRefs.current[wing];
     if (!plane) return;
-    const raw = pointerToCottagePct(e, plane);
-    const floorId = hitTestFloorTap(raw);
+    const raw = pointerToWingPct(e, plane);
+    const floorId = hitTestWingFloor(raw, wing);
     if (!floorId) return;
 
-    if (isEgg || hatching) {
+    if (armedTreatId) {
+      handleTreatDropOnFloor(wing, floorId, raw, armedTreatId);
+      return;
+    }
+
+    if (selectedPet.isStarter && (isStarterEggRef.current || hatchingRef.current)) {
       if (floorId !== "living") {
         playEggWiggle();
         sayLocal(EGG_STAY_TEXT);
@@ -2135,45 +2913,56 @@ export function IsometricRoomStage({
       extraObstacles: obstaclesByRoomRef.current[floorId],
     });
     const clamped = clampToRoomFloor(raw, floorId, obstacles);
+    pushParticles(setRipples, [{ id: Date.now() + Math.random(), wing, x: clamped.x, y: clamped.y }], 4, 750);
 
-    const id = Date.now() + Math.random();
-    setRipples((prev) => [...prev.slice(-3), { id, x: clamped.x, y: clamped.y }]);
-    setTimeout(() => setRipples((prev) => prev.filter((r) => r.id !== id)), 750);
-
-    if (floorId !== duckRoomRef.current) {
-      requestMovePet(floorId, {
-        kind: "walk",
-        point: clamped,
-        arriveActivity: "idle",
-        targetPoi: null,
-      });
+    const curPetRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
+    if (floorId !== curPetRoom) {
+      requestMovePet(selectedPet.id, floorId, { kind: "walk", point: clamped, arriveActivity: "idle", targetPoi: null });
       return;
     }
-
     playFootstep();
-    commandWalk(clamped, { room: floorId, speed: WALK_SPEED + 4, onArrive: "idle", targetPoi: null }, true);
+    commandPetWalk(
+      selectedPet.id,
+      clamped,
+      { room: floorId, speed: speciesProfile(selectedPet.species, selectedPet.temperament).walkSpeed + 4, onArrive: "idle", targetPoi: null },
+      true,
+    );
   };
 
-  const onCottagePointerCancel = () => {
+  const onWingPointerCancel = () => {
     clearFloorLongPress();
     floorDownRef.current = null;
+    swipeStartRef.current = null;
+    setDragTreat(null);
   };
 
-  // -------------------- 1F Bowl Tap + Drag-to-Toss Treat --------------------
+  // -------------------- 1F Bowl: Hold-to-Pour (~550ms), Quick Tap Menu, Drag-to-Toss --------------------
+
+  const cancelHoldPour = useCallback(() => {
+    if (holdPourTimerRef.current) clearTimeout(holdPourTimerRef.current);
+    if (holdPourRafRef.current) cancelAnimationFrame(holdPourRafRef.current);
+    holdPourTimerRef.current = null;
+    holdPourRafRef.current = null;
+    holdPourStartRef.current = null;
+    setHoldPourPct(0);
+  }, []);
 
   const handleBowlShortTap = () => {
     markDiscovered("bowl");
     bumpJiggle("bowl");
     playTap();
-    if (isEgg || hatching) {
+    if (isStarterEgg || hatching) {
       sayLocal("The bowl is waiting for when the egg hatches! 🥚");
       return;
     }
-    if (duckRoomRef.current !== "living") {
-      requestMovePet("living", { kind: "bowl", openMenu: true });
+    const curRoom = petRoomsRef.current.get(starterPet.id) ?? starterPet.room;
+    if (curRoom !== "living") {
+      selectPet(starterPet.id);
+      requestMovePet(starterPet.id, "living", { kind: "bowl", openMenu: true });
       return;
     }
-    commandWalk(
+    commandPetWalk(
+      starterPet.id,
       POIS.bowl,
       { room: "living", speed: RUN_SPEED, onArrive: "idle", arriveFacing: "left", targetPoi: "bowl" },
       true,
@@ -2195,68 +2984,78 @@ export function IsometricRoomStage({
       // Ignore synthetic events without capture support.
     }
     bowlDragRef.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, dragging: false };
+    holdPourFiredRef.current = false;
+
+    if (!isStarterEgg && !hatching && !mineFed) {
+      const started = performance.now();
+      holdPourStartRef.current = started;
+      const tickRing = () => {
+        if (!holdPourStartRef.current) return;
+        const pct = Math.min(100, ((performance.now() - started) / HOLD_POUR_MS) * 100);
+        setHoldPourPct(pct);
+        if (pct < 100) holdPourRafRef.current = requestAnimationFrame(tickRing);
+      };
+      holdPourRafRef.current = requestAnimationFrame(tickRing);
+      holdPourTimerRef.current = setTimeout(() => {
+        cancelHoldPour();
+        holdPourFiredRef.current = true;
+        setBowlMenuOpen(false);
+        bumpJiggle("bowl");
+        playPourKibble();
+        spawnCrumbs("cottage");
+        if (onQuickPour) {
+          onQuickPour();
+        } else {
+          onAction("checkin");
+        }
+      }, HOLD_POUR_MS);
+    }
   };
 
   const onBowlPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
     const d = bowlDragRef.current;
-    if (!d || d.id !== e.pointerId || isEgg || hatching || duckRoomRef.current !== "living") return;
+    if (!d || d.id !== e.pointerId || isStarterEgg || hatching) return;
     const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+    if (dist > 14) cancelHoldPour();
     if (!d.dragging && dist > 16) {
       d.dragging = true;
       setBowlMenuOpen(false);
     }
-    const plane = cottagePlaneRef.current;
+    const plane = wingPlaneRefs.current.cottage;
     if (d.dragging && plane) {
-      setDragTreatPct(pointerToCottagePct(e, plane));
+      const pt = pointerToWingPct(e, plane);
+      const floorId = hitTestWingFloor(pt, "cottage") ?? "living";
+      setDragTreat({ wing: "cottage", room: floorId, pos: pt, treatId: null });
     }
   };
 
   const onBowlPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
+    cancelHoldPour();
     const d = bowlDragRef.current;
     bowlDragRef.current = null;
+    if (holdPourFiredRef.current) {
+      holdPourFiredRef.current = false;
+      return;
+    }
     if (!d || d.id !== e.pointerId) return;
-
     if (!d.dragging) {
       handleBowlShortTap();
       return;
     }
-
-    setDragTreatPct(null);
-    const plane = cottagePlaneRef.current;
-    if (!plane || isEgg || hatching) return;
-    const raw = pointerToCottagePct(e, plane);
-    if (raw.y < 76.5 || raw.y > 93.5) return;
-
+    const curDrag = dragTreatRef.current;
+    setDragTreat(null);
+    if (!curDrag || isStarterEgg || hatching) return;
+    const dropFloor = hitTestWingFloor(curDrag.pos, "cottage");
+    if (!dropFloor) return;
     markDiscovered("bowl");
-    const obstacles = getActiveObstacles({
-      room: "living",
-      hasSuitcase: showSuitcaseRef.current,
-      includeBed: false,
-      extraObstacles: obstaclesByRoomRef.current.living,
-    });
-    const landing = clampToRoomFloor(raw, "living", obstacles);
-    const id = Date.now() + Math.random();
-    setTossedTreat({ id, x: landing.x, y: landing.y });
-    playChirp();
-    sayLocal("Ooh! A tossed treat! 🌾");
-    commandWalk(
-      landing,
-      {
-        room: "living",
-        speed: RUN_SPEED,
-        onArrive: "eating",
-        arriveFacing: landing.x >= motionRef.current.pos.x ? "right" : "left",
-        targetPoi: null,
-        treatPos: { x: landing.x, y: landing.y - 0.8 },
-      },
-      true,
-    );
+    handleTreatDropOnFloor("cottage", dropFloor, curDrag.pos, null);
   };
 
   const onBowlPointerCancel = () => {
+    cancelHoldPour();
     bowlDragRef.current = null;
-    setDragTreatPct(null);
+    setDragTreat(null);
   };
 
   const onBowlClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
@@ -2264,212 +3063,183 @@ export function IsometricRoomStage({
     handleBowlShortTap();
   };
 
-  // -------------------- 1F Living Hotspots --------------------
+  // -------------------- Wing Doorway Portal Handler --------------------
+
+  const onWingPortalTap = (fromRoom: RoomId, targetRoom: RoomId) => {
+    if (decorateModeRef.current) return;
+    setBowlMenuOpen(false);
+    playDoorStep();
+    const targetWing = wingForRoom(targetRoom);
+    if (sideBySide) {
+      // In wide side-by-side mode, walk the selected pet straight through the doorway!
+      if (selectedPet.isStarter && (isStarterEgg || hatching)) {
+        sayLocal(EGG_STAY_TEXT);
+        return;
+      }
+      requestMovePet(selectedPet.id, targetRoom, { kind: "home" });
+      return;
+    }
+    changeWing(targetWing);
+    const destBand = FLOOR_BANDS[targetRoom];
+    const scroller = scrollContainerRef.current;
+    if (scroller) {
+      const targetEl = scroller.querySelector<HTMLElement>(`[data-wing-panel="${targetWing}"] [data-floor-id="${targetRoom}"]`);
+      if (targetEl && destBand) {
+        requestAnimationFrame(() => {
+          const sRect = scroller.getBoundingClientRect();
+          const eRect = targetEl.getBoundingClientRect();
+          const top = scroller.scrollTop + (eRect.top - sRect.top) - (scroller.clientHeight - eRect.height) / 2;
+          scroller.scrollTo({ top: Math.max(0, top), behavior: reducedMotion ? "instant" : "smooth" });
+        });
+      }
+    }
+  };
+
+  // -------------------- Hidden Gift Reveal & Basket --------------------
+
+  const onHiddenGiftTap = async (gift: HiddenGiftSummaryDTO) => {
+    if (decorateModeRef.current || revealingGiftId === gift.id) return;
+    setRevealingGiftId(gift.id);
+    try {
+      const res = await apiRequest<{ gift: HiddenGiftSummaryDTO; feedback: ActionFeedback; state: RoomStateResponse }>(
+        "/api/gifts",
+        "PATCH",
+        { giftId: gift.id },
+      );
+      playGiftChime();
+      onStateUpdate?.(res.state);
+      onRevealGift?.(res.gift);
+      sayLocal(res.feedback.message || "You found a hidden gift! 🎁");
+    } catch (e) {
+      if (!onAuthError?.(e)) onNotify(errorMessage(e));
+    } finally {
+      setRevealingGiftId(null);
+    }
+  };
+
+  const onAdoptionBasketTap = () => {
+    if (decorateModeRef.current) return;
+    setBowlMenuOpen(false);
+    playBasketRustle();
+    bumpJiggle("basket");
+    onOpenSheet("adoption");
+  };
+
+  // -------------------- West Wing Hotspots --------------------
 
   const onBedTap = () => {
     if (decorateModeRef.current) return;
     setBowlMenuOpen(false);
     markDiscovered("bed");
     bumpJiggle("bed");
-    if (isEgg || hatching) {
+    if (selectedIsEgg) {
       playTap();
       sayLocal("A cozy straw bed is waiting once I hatch! 🪺");
       return;
     }
-    if (duckRoomRef.current !== "living") {
-      requestMovePet("living", { kind: "bed" });
+    const curRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
+    if (curRoom !== "living") {
+      requestMovePet(selectedPet.id, "living", { kind: "bed" });
       return;
     }
-    if (motionRef.current.inBed || motionRef.current.targetPoi === "bed") {
+    const m = motionsRef.current.get(selectedPet.id);
+    if (m?.inBed) {
       playChirp();
-      commandWalk(POIS.rug, { room: "living", speed: WALK_SPEED, onArrive: "idle", targetPoi: "rug" }, true);
-      triggerHappy(1100);
+      commandPetWalk(selectedPet.id, POIS.rug, { room: "living", speed: WALK_SPEED, onArrive: "idle", targetPoi: "rug" }, true);
+      triggerPetHappy(selectedPet.id, 1100);
       sayLocal("*hop!* All rested and ready! 💛");
     } else {
       playTap();
-      sayLocal("Heading to my straw bed for a nap…");
-      commandWalk(
-        POIS.bed,
-        { room: "living", speed: WALK_SPEED, onArrive: "napping", arriveFacing: "left", targetPoi: "bed", intoBed: true },
-        true,
-      );
+      sayLocal(`${selectedName} is heading to the straw bed for a nap…`);
+      commandPetWalk(selectedPet.id, POIS.bed, { room: "living", speed: WALK_SPEED, onArrive: "napping", arriveFacing: "left", targetPoi: "bed", intoBed: true }, true);
     }
   };
 
-  const onMontrealWindowTap = () => {
+  const onLeftWindowTap = () => {
     if (decorateModeRef.current) return;
     setBowlMenuOpen(false);
     markDiscovered("leftWindow");
-    playSnowChime();
-    spawnSnow();
-    const mtl = partners.you;
-    const t = formatClock(new Date(), mtl.timezone);
-    const mtlDay = isDaylightTime(t);
-    const status = mtl.awakeStatus === "awake" ? "awake" : "asleep";
-    sayLocal(`${mtlDay ? "☀️" : "❄️🌙"} ${mtl.cityLabel} · ${t} — ${mtl.name} is ${status}`);
-    if (isEgg || hatching) return;
-    if (duckRoomRef.current !== "living") {
-      requestMovePet("living", {
-        kind: "walk",
-        point: POIS.montrealWindow,
-        arriveActivity: "gazing",
-        arriveFacing: "left",
-        targetPoi: "montrealWindow",
-      });
-      return;
+    const w = house?.weather?.you;
+    const p = partners.you;
+    const t = formatClock(new Date(), p.timezone);
+    const day = isDaylightTime(t);
+    if (w?.kind === "rain" || w?.kind === "storm") {
+      playSplash();
+      spawnSplashes("cottage", 32, 74);
+    } else if (w?.kind === "clear" && day) {
+      playSunbeam();
+      spawnSunMotes("cottage", 34, 75);
+    } else {
+      playSnowChime();
+      spawnSnow();
     }
-    commandWalk(
-      POIS.montrealWindow,
-      { room: "living", speed: WALK_SPEED + 2, onArrive: "gazing", arriveFacing: "left", targetPoi: "montrealWindow" },
-      true,
-    );
+    const wText = w ? ` · ${w.label}${w.tempC !== null ? ` ${w.tempC}°C` : ""}` : "";
+    sayLocal(`${weatherEmoji(w?.kind, day)} ${p.cityLabel} · ${t}${wText} — ${p.name} is ${p.awakeStatus}`);
+    if (selectedIsEgg) return;
+    const curRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
+    if (curRoom !== "living") {
+      requestMovePet(selectedPet.id, "living", { kind: "walk", point: POIS.montrealWindow, arriveActivity: "gazing", arriveFacing: "left", targetPoi: "montrealWindow" });
+    } else {
+      commandPetWalk(selectedPet.id, POIS.montrealWindow, { room: "living", speed: WALK_SPEED + 2, onArrive: "gazing", arriveFacing: "left", targetPoi: "montrealWindow" }, true);
+    }
   };
 
-  const onHomeWindowTap = () => {
+  const onRightWindowTap = () => {
     if (decorateModeRef.current) return;
     setBowlMenuOpen(false);
     markDiscovered("rightWindow");
     playSunbeam();
     setSunPulseKey((k) => k + 1);
-    spawnSunMotes(62, 76);
-    const home = partners.partner;
-    const t = formatClock(new Date(), home.timezone);
-    const homeDay = isDaylightTime(t);
-    const status = home.awakeStatus === "awake" ? "awake" : "asleep";
-    sayLocal(`${homeDay ? "☀️" : "🌙"} ${home.cityLabel} · ${t} — ${home.name} is ${status}`);
-    if (isEgg || hatching) return;
-    if (duckRoomRef.current !== "living") {
-      requestMovePet("living", {
-        kind: "walk",
-        point: POIS.homeWindow,
-        arriveActivity: "basking",
-        arriveFacing: "right",
-        targetPoi: "homeWindow",
-      });
-      return;
-    }
-    commandWalk(
-      POIS.homeWindow,
-      { room: "living", speed: WALK_SPEED + 2, onArrive: "basking", arriveFacing: "right", targetPoi: "homeWindow" },
-      true,
-    );
-  };
-
-  const onCalendarTap = () => {
-    if (decorateModeRef.current) return;
-    setBowlMenuOpen(false);
-    markDiscovered("calendar");
-    bumpJiggle("calendar");
-    playTap();
-    if (!isEgg && !hatching && duckRoomRef.current === "living") {
-      commandWalk(
-        POIS.calendar,
-        { room: "living", speed: WALK_SPEED + 2, onArrive: "idle", arriveFacing: "right", targetPoi: "calendar" },
-        true,
-      );
-    }
-    onOpenSheet("quests");
-  };
-
-  const onPlantTap = () => {
-    if (decorateModeRef.current) return;
-    setBowlMenuOpen(false);
-    markDiscovered("plant");
-    bumpJiggle("plant");
-    playRustle();
-    spawnLeavesAt(71.96, 80.5);
-    sayLocal("*rustle rustle* Who's hiding in the leaves? 🌿");
-    if (!isEgg && !hatching && duckRoomRef.current === "living") {
-      commandWalk(
-        POIS.plant,
-        { room: "living", speed: WALK_SPEED + 2, onArrive: "idle", arriveFacing: "right", targetPoi: "plant" },
-        true,
-      );
-    }
-  };
-
-  const onShelfTap = () => {
-    if (decorateModeRef.current) return;
-    setBowlMenuOpen(false);
-    markDiscovered("shelf");
-    playTap();
-    bumpJiggle("shelf");
-    if (livingSouvenirs.length === 0) {
-      sayLocal("Shelf looks bare! Decorate it or visit Shop?", "decorate");
+    spawnSunMotes("cottage", 62, 76);
+    const p = partners.partner;
+    const w = house?.weather?.partner;
+    const t = formatClock(new Date(), p.timezone);
+    const day = isDaylightTime(t);
+    const wText = w ? ` · ${w.label}${w.tempC !== null ? ` ${w.tempC}°C` : ""}` : "";
+    sayLocal(`${weatherEmoji(w?.kind, day)} ${p.cityLabel} · ${t}${wText} — ${p.name} is ${p.awakeStatus}`);
+    if (selectedIsEgg) return;
+    const curRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
+    if (curRoom !== "living") {
+      requestMovePet(selectedPet.id, "living", { kind: "walk", point: POIS.homeWindow, arriveActivity: "basking", arriveFacing: "right", targetPoi: "homeWindow" });
     } else {
-      sayLocal(`${livingSouvenirs.length} Montreal keepsake${livingSouvenirs.length === 1 ? "" : "s"} on display! 💛`, "shop");
+      commandPetWalk(selectedPet.id, POIS.homeWindow, { room: "living", speed: WALK_SPEED + 2, onArrive: "basking", arriveFacing: "right", targetPoi: "homeWindow" }, true);
     }
   };
-
-  const onSouvenirTap = (item: RoomItemDTO, anchorX: number, anchorY: number) => {
-    if (decorateModeRef.current) return;
-    setBowlMenuOpen(false);
-    markDiscovered("shelf");
-    bumpJiggle(`souvenir-${item.id}`);
-    const reaction = SOUVENIR_REACTIONS[item.itemKey] ?? {
-      line: `${item.name}! So cozy 💛`,
-      effect: "maple" as const,
-    };
-    if (reaction.effect === "snow") {
-      playSnowChime();
-      spawnSnow();
-    } else if (reaction.effect === "steam") {
-      playTap();
-      spawnSteam(anchorX, anchorY);
-    } else {
-      playRustle();
-      spawnLeavesAt(anchorX, anchorY - 1.2);
-    }
-    sayLocal(reaction.line);
-  };
-
-  const onSuitcaseTap = () => {
-    if (decorateModeRef.current) return;
-    setBowlMenuOpen(false);
-    bumpJiggle("suitcase");
-    playChirp();
-    spawnRoomHearts(SUITCASE_ANCHOR.x, SUITCASE_ANCHOR.bottom - 3.8, 3);
-    sayLocal("Packed my tiny scarf! Almost home 🧳");
-  };
-
-  // -------------------- 3F Garden Pond Hotspot --------------------
 
   const onPondTap = () => {
     if (decorateModeRef.current) return;
     markDiscovered("pond");
-    if (isEgg || hatching) {
+    if (selectedIsEgg) {
       playSplash();
-      spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
+      spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
       sayLocal(EGG_STAY_TEXT);
       onNotify(EGG_STAY_TEXT);
       return;
     }
-    if (duckRoomRef.current !== "garden") {
-      requestMovePet("garden", { kind: "pond" });
+    const curRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
+    if (curRoom !== "garden") {
+      requestMovePet(selectedPet.id, "garden", { kind: "pond" });
       return;
     }
-    if (motionRef.current.inPond) {
+    if (motionsRef.current.get(selectedPet.id)?.inPond) {
       playSplash();
-      spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-      triggerHappy(1000);
+      spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+      triggerPetHappy(selectedPet.id, 1000);
       sayLocal(SWIM_LINES[Math.floor(Math.random() * SWIM_LINES.length)]!);
       return;
     }
     playTap();
-    sayLocal("Cannonball into the pond! 🦆💧");
-    commandWalk(
-      POND_CENTER,
-      { room: "garden", speed: RUN_SPEED - 2, onArrive: "swimming", arriveFacing: "left", targetPoi: "pond", intoPond: true },
-      true,
-    );
+    sayLocal("Cannonball into the pond! 💧");
+    commandPetWalk(selectedPet.id, POND_CENTER, { room: "garden", speed: RUN_SPEED - 2, onArrive: "swimming", arriveFacing: "left", targetPoi: "pond", intoPond: true }, true);
   };
 
-  // -------------------- All 12 Placed Decorations Interactions --------------------
+  // -------------------- Placed Decor Tap Reactions (All 22 Items!) --------------------
 
   const onDecorTap = useCallback(
     (item: RoomItemDTO, roomId: RoomId, _slotId: string, anchorX: number, anchorY: number) => {
       bumpJiggle(`decor-${item.id}`);
       const key = item.itemKey;
+      const wing = wingForRoom(roomId);
 
       if (key === "decor_lamp") {
         playClick();
@@ -2480,7 +3250,6 @@ export function IsometricRoomStage({
         });
         return;
       }
-
       if (key === "decor_lantern") {
         playClick();
         setDecorToggles((prev) => {
@@ -2490,14 +3259,40 @@ export function IsometricRoomStage({
         });
         return;
       }
-
+      if (key === "decor_moon_lantern") {
+        playClick();
+        setDecorToggles((prev) => {
+          const next = !(prev.moonLanternOn ?? true);
+          sayLocal(next ? "Moon lantern glowing softly! 🌙✨" : "Moon lantern dimmed.");
+          return { ...prev, moonLanternOn: next };
+        });
+        return;
+      }
+      if (key === "decor_paper_lanterns") {
+        playClick();
+        setDecorToggles((prev) => {
+          const next = !(prev.paperLanternsOn ?? true);
+          sayLocal(next ? "Paper lanterns glowing warm! 🏮✨" : "Paper lanterns dimmed.");
+          return { ...prev, paperLanternsOn: next };
+        });
+        return;
+      }
       if (key === "decor_record_player") {
         playClick();
+        const vinyl: VinylSongRecord | null = house?.vinylSong ?? null;
+        const songUrl = safeHttpsUrl(vinyl?.url);
         setDecorToggles((prev) => {
           const next = !prev.recordPlaying;
           if (next) {
             startRecordPlayerMusic();
-            sayLocal("♪ Playing cozy lo-fi tunes… ♫");
+            if (vinyl && songUrl) {
+              sayLocal(
+                `Now spinning: ${vinyl.title}${vinyl.artist ? ` by ${vinyl.artist}` : ""} ♪`,
+                { kind: "url", label: "Listen ♫", href: songUrl },
+              );
+            } else {
+              sayLocal("♪ Playing cozy lo-fi tunes… ♫");
+            }
           } else {
             stopRecordPlayerMusic();
             sayLocal("Vinyl paused. Quiet room time. 🎵");
@@ -2506,64 +3301,53 @@ export function IsometricRoomStage({
         });
         return;
       }
-
-      if (key === "decor_tea_set") {
+      if (key === "decor_tea_set" || key === "decor_tea_kettle") {
         playChirp();
-        spawnSteam(anchorX, anchorY);
-        sayLocal("Warm chamomile tea for two! 🍵");
+        spawnSteam(wing, anchorX, anchorY);
+        sayLocal(key === "decor_tea_kettle" ? "Copper kettle whistling softly! 🫖" : "Warm chamomile tea for two! 🍵");
         return;
       }
-
+      if (key === "decor_birdbath") {
+        playSplash();
+        spawnSplashes(wing, anchorX, anchorY - 1.5);
+        sayLocal("Gentle ripples in the stone birdbath! 💧");
+        return;
+      }
+      if (key === "decor_telescope") {
+        playChime();
+        spawnStarSparkles(wing, anchorX, anchorY - 2.0);
+        sayLocal("Spotted twinkling stars tonight! ✨", { kind: "journey", label: "Chapters 🔭" });
+        return;
+      }
+      if (key === "decor_herb_box") {
+        playRustle();
+        spawnLeavesAt(wing, anchorX, anchorY);
+        sayLocal("Fresh rosemary & mint leaves! 🌿");
+        return;
+      }
+      if (key === "decor_corgi_cushion") {
+        playSqueak();
+        spawnRoomHearts(wing, anchorX, anchorY - 1.5, 3);
+        sayLocal("So plush and bouncy! Perfect nap spot 🐶");
+        return;
+      }
+      if (key === "decor_picnic_basket") {
+        playBasketRustle();
+        sayLocal("Ready for a picnic spread! 🧺", { kind: "pantry", label: "Pantry & Feast" });
+        return;
+      }
       if (key === "decor_plushie") {
         playSqueak();
-        spawnRoomHearts(anchorX, anchorY - 2.0, 2);
+        spawnRoomHearts(wing, anchorX, anchorY - 2.0, 2);
         sayLocal("*squeak squeak!* My mini twin! 🐥");
         return;
       }
-
-      if (key === "decor_bookshelf") {
-        playTap();
-        sayLocal("*flips through Montreal pages* 📚");
-        if (isEgg || hatching) return;
-        const target = { x: anchorX, y: anchorY + 2.2 };
-        if (duckRoomRef.current !== roomId) {
-          requestMovePet(roomId, {
-            kind: "walk",
-            point: target,
-            arriveActivity: "idle",
-            arriveFacing: anchorX < 50 ? "left" : "right",
-          });
-        } else {
-          commandWalk(target, { room: roomId, speed: WALK_SPEED + 2, onArrive: "idle", arriveFacing: anchorX < 50 ? "left" : "right" }, true);
-        }
-        return;
-      }
-
-      if (key === "decor_armchair") {
-        playChirp();
-        sayLocal("Best plush armchair for lounging! 🛋️");
-        if (isEgg || hatching) return;
-        const target = { x: anchorX, y: anchorY + 2.4 };
-        if (duckRoomRef.current !== roomId) {
-          requestMovePet(roomId, {
-            kind: "walk",
-            point: target,
-            arriveActivity: "idle",
-            arriveFacing: "left",
-          });
-        } else {
-          commandWalk(target, { room: roomId, speed: WALK_SPEED + 2, onArrive: "idle", arriveFacing: "left" }, true);
-        }
-        return;
-      }
-
       if (key === "decor_wall_vine") {
         playRustle();
-        spawnLeavesAt(anchorX, anchorY + 1.0);
+        spawnLeavesAt(wing, anchorX, anchorY + 1.0);
         sayLocal("*gentle breeze* Trailing sage leaves! 🌿");
         return;
       }
-
       if (key === "decor_fairy_lights") {
         playChime();
         setDecorToggles((prev) => {
@@ -2573,190 +3357,719 @@ export function IsometricRoomStage({
         });
         return;
       }
-
-      if (key === "decor_flower_rug") {
-        playTap();
-        sayLocal("Soft daisy rug! Come sit on the flowers 🌼");
-        if (isEgg || hatching) return;
-        const target = { x: anchorX, y: anchorY + 0.8 };
-        if (duckRoomRef.current !== roomId) {
-          requestMovePet(roomId, {
-            kind: "walk",
-            point: target,
-            arriveActivity: "idle",
-            arriveFacing: "left",
-          });
-        } else {
-          commandWalk(target, { room: roomId, speed: WALK_SPEED + 2, onArrive: "idle", arriveFacing: "left" }, true);
-        }
-        return;
-      }
-
-      if (key === "decor_floatie") {
-        playSplash();
-        spawnSplashes(POND_CENTER.x, POND_CENTER.y - 0.8);
-        if (roomId === "garden" && !isEgg && !hatching) {
-          if (duckRoomRef.current !== "garden") {
-            requestMovePet("garden", { kind: "pond" });
-          } else {
-            sayLocal("Hopping into my ducky floatie! 🛟💧");
-            commandWalk(
-              POND_CENTER,
-              { room: "garden", speed: RUN_SPEED - 2, onArrive: "swimming", arriveFacing: "left", targetPoi: "pond", intoPond: true },
-              true,
-            );
-          }
-        } else {
-          sayLocal("Bouncy ducky floatie! 🛟");
-        }
-        return;
-      }
-
       if (key === "decor_windchime") {
         playWindChime();
         sayLocal("*ting-a-ling!* Soft glass wind chime 🎐");
         return;
       }
-
+      if (key === "decor_floatie") {
+        playSplash();
+        spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
+        if (roomId === "garden" && !selectedIsEgg) {
+          commandPetWalk(selectedPet.id, POND_CENTER, { room: "garden", speed: RUN_SPEED - 2, onArrive: "swimming", arriveFacing: "left", targetPoi: "pond", intoPond: true }, true);
+        } else {
+          sayLocal("Bouncy ducky floatie! 🛟");
+        }
+        return;
+      }
       playTap();
       sayLocal(`${item.name}! So cozy 💛`);
     },
-    [bumpJiggle, commandWalk, hatching, isEgg, requestMovePet, sayLocal, spawnLeavesAt, spawnRoomHearts, spawnSplashes, spawnSteam],
+    [
+      bumpJiggle,
+      commandPetWalk,
+      house?.vinylSong,
+      sayLocal,
+      selectedIsEgg,
+      selectedPet.id,
+      spawnLeavesAt,
+      spawnRoomHearts,
+      spawnSplashes,
+      spawnStarSparkles,
+      spawnSteam,
+    ],
   );
 
-  // -------------------- Equipped Hats & Duck Anchor --------------------
+  // -------------------- Clocks, Weather & Badge Helpers --------------------
 
-  const hats = room.roomItems
-    .filter((i) => i.category === "hat" && i.isEquipped && i.unlocked)
-    .map((i) => ({ item: i, kind: hatKindFromAsset(i.assetPath) }))
-    .filter((h) => h.kind !== null)
-    .sort((a, b) => (a.kind === "scarf" ? -1 : 0) - (b.kind === "scarf" ? -1 : 0));
-
-  const initialPos = isEgg || hatching ? { x: POIS.rug.x, y: POIS.rug.y } : motionRef.current.pos;
-  const initialDuck = duckAnchorAt(hatching ? "egg" : stage, initialPos.x, initialPos.y);
-  const duckZ = isNapping
-    ? depthZ(77.6)
-    : isSwimming
-      ? depthZ(35.8)
-      : depthZ(initialPos.y);
-  const bowlZ = depthZ(BOWL_ANCHOR.bottom);
-  const plantZ = depthZ(84.67);
-  const suitcaseZ = depthZ(SUITCASE_ANCHOR.bottom);
-  const hitbox = duckHitboxPct(hatching ? "egg" : stage);
-  const sleepEyes = sleepy ? duckSleepEyelids(stage) : null;
-  const duckHead = headCenterPct(stage, "idle");
-
-  const hitboxLeftPct =
-    !isEgg && !hatching && motionUi.facing === "right" ? 100 - hitbox.left - hitbox.width : hitbox.left;
-
-  const duckMotionClass = hatching
-    ? "animate-[mw-wobble_.6s_ease-in-out_infinite]"
-    : isEgg && hopKey > 0
-      ? "animate-[mw-wobble_.7s_ease-in-out_1]"
-      : isSwimming
-        ? "animate-[mw-swim-bob_2.4s_ease-in-out_infinite]"
-        : isNapping
-          ? "animate-[mw-nap-breathe_3.4s_ease-in-out_infinite]"
-          : isEating
-            ? "animate-[mw-munch_.48s_ease-in-out_infinite]"
-            : isZooming
-              ? "animate-[mw-waddle_.2s_ease-in-out_infinite]"
-              : isClimbing
-                ? "animate-[mw-waddle_.28s_ease-in-out_infinite]"
-                : isWalking
-                  ? "animate-[mw-waddle_.38s_ease-in-out_infinite]"
-                  : happy
-                    ? "animate-[mw-hop_.7s_ease-out_2]"
-                    : "animate-[mw-bob_2.6s_ease-in-out_infinite]";
-
-  const flipStyle = !isEgg && !hatching && motionUi.facing === "right" ? "scaleX(-1)" : undefined;
   const leftTime = formatClock(now, partners.you.timezone);
   const leftAwake = partners.you.awakeStatus === "awake";
   const leftDaylight = isDaylightTime(leftTime);
   const leftIsYou = partners.you.id === currentPartner.id;
+  const leftWeather = house?.weather?.you ?? null;
 
   const rightTime = formatClock(now, partners.partner.timezone);
   const rightAwake = partners.partner.awakeStatus === "awake";
   const rightDaylight = isDaylightTime(rightTime);
   const rightIsYou = partners.partner.id === currentPartner.id;
+  const rightWeather = house?.weather?.partner ?? null;
 
-  const expPct =
-    !isEgg && couple.expForNextLevel > 0
-      ? Math.min(100, (couple.petExp / couple.expForNextLevel) * 100)
-      : 0;
-  const calHeader = calendarHeaderLabel(countdown.phase, countdown.daysLeft);
-  const showExpPlate = !isEgg && !hatching && !decorateMode && !isClimbing && !isNapping && !isSwimming;
-  const hideBowlCarePipsNow = isEgg || hatching || decorateMode || bowlMenuOpen || bowlPipsHiddenByDuck;
+  const calHeader = safeCalendarHeader(countdown.phase, countdown.daysLeft, countdown.tripDay);
+  const showAdoptionBasket = availableAdoptionCount > 0 || Boolean(house?.pendingAdoption);
+  const pendingAdoptionCanReveal = Boolean(house?.pendingAdoption?.canReveal);
 
-  useEffect(() => {
-    if (!showExpPlate) {
-      expPlatePointerDownRef.current = false;
-      if (expPlateResetTimerRef.current) {
-        clearTimeout(expPlateResetTimerRef.current);
-        expPlateResetTimerRef.current = null;
+  // Selected pet plate metrics (starter shows EXP bar; companions show bowls to grown!)
+  const plateProgress = selectedPet.isStarter
+    ? {
+        pct:
+          selectedPet.expForNextLevel > 0
+            ? Math.min(100, (selectedPet.exp / selectedPet.expForNextLevel) * 100)
+            : 0,
+        label: `${selectedPet.isRadiant ? "👑" : ""}Lv.${selectedPet.level}`,
+        ariaLabel: "EXP",
+        max: selectedPet.expForNextLevel,
+        val: selectedPet.exp,
       }
-    }
-    return () => {
-      if (expPlateResetTimerRef.current) {
-        clearTimeout(expPlateResetTimerRef.current);
-        expPlateResetTimerRef.current = null;
-      }
-    };
-  }, [showExpPlate]);
+    : {
+        pct: Math.min(100, (selectedPet.fullBowlsWithPet / COMPANION_GROWN_FULL_BOWLS) * 100),
+        label: `${companionStageForBowls(selectedPet.fullBowlsWithPet) === "grown" ? "★ " : ""}${selectedName.slice(0, 8)}`,
+        ariaLabel: "Growth bowls",
+        max: COMPANION_GROWN_FULL_BOWLS,
+        val: Math.min(COMPANION_GROWN_FULL_BOWLS, selectedPet.fullBowlsWithPet),
+      };
 
-  // Keep cached badge rects fresh when clock minutes flip
-  useLayoutEffect(() => {
-    measureLayoutCache();
-    const pos = isEgg || hatching ? { x: POIS.rug.x, y: POIS.rug.y } : motionRef.current.pos;
-    syncDuckDomPosition(
-      pos,
-      motionUiRef.current.activity === "napping" && motionUiRef.current.inBed,
-      motionUiRef.current.activity === "swimming" && motionUiRef.current.inPond,
-      motionUiRef.current.isClimbing,
-      motionUiRef.current.activity,
+  const showPlate =
+    !selectedIsEgg &&
+    !hatching &&
+    !decorateMode &&
+    !selUi?.isClimbing &&
+    !(selVisualRoom === "living" && selUi?.activity === "napping" && selUi?.inBed) &&
+    !(selVisualRoom === "garden" && selUi?.activity === "swimming" && selUi?.inPond);
+
+  const hideBowlCarePipsNow = isStarterEgg || hatching || decorateMode || bowlMenuOpen || bowlPipsHiddenByPet;
+
+  // Render live wearables for a pet from `equippedHeadKey` / `equippedNeckKey`
+  const wearablesForPet = useCallback(
+    (pet: PetDTO): PetWearableInput[] => {
+      const list: PetWearableInput[] = [];
+      for (const key of [pet.equippedNeckKey, pet.equippedHeadKey]) {
+        if (!key) continue;
+        const item = roomItemsByKey.get(key);
+        if (item && item.unlocked) list.push({ id: item.id, assetPath: item.assetPath });
+      }
+      return list;
+    },
+    [roomItemsByKey],
+  );
+
+  // Render pets belonging to one wing
+  const renderWingPets = (wing: WingId) =>
+    allPets
+      .filter((pet) => {
+        const vr = petVisualUi[pet.id]?.visualRoom ?? (pet.isStarter && pet.stage === "egg" ? "living" : pet.room);
+        return wingForRoom(vr) === wing;
+      })
+      .map((pet) => {
+        const ui = petVisualUi[pet.id];
+        const m = motionsRef.current.get(pet.id) ?? createInitialDuckState(roomHomePoint(pet.room));
+        const vr = ui?.visualRoom ?? pet.room;
+        const isEgg = pet.isStarter && (isStarterEgg || hatching);
+        const isNapping = vr === "living" && ui?.activity === "napping" && Boolean(ui?.inBed);
+        const isSwimming = vr === "garden" && ui?.activity === "swimming" && Boolean(ui?.inPond);
+        const isWalking = ui?.activity === "walking";
+        const isEating = ui?.activity === "eating";
+        const isZooming = Boolean(ui?.isZooming);
+        const isClimbing = Boolean(ui?.isClimbing);
+        const happy = Boolean(petHappy[pet.id]);
+        const sleepy =
+          !isEgg &&
+          !happy &&
+          !isSwimming &&
+          !isClimbing &&
+          (isNapping || (pet.isStarter && (petMood === "sleepy" || petMood === "hibernating")));
+        const pose: PetSpritePose =
+          isEgg ? "idle" : happy || isZooming || isSwimming ? "happy" : sleepy && pet.species !== "duck" ? "sleep" : isWalking || isClimbing ? (pet.species === "duck" ? "idle" : "move") : "idle";
+        const effectiveStage = pet.isStarter && hatching ? "egg" : pet.stage;
+        const hopKey = petHopKeys[pet.id] ?? 0;
+
+        const motionClass =
+          pet.isStarter && hatching
+            ? "animate-[mw-wobble_.6s_ease-in-out_infinite]"
+            : isEgg && hopKey > 0
+              ? "animate-[mw-wobble_.7s_ease-in-out_1]"
+              : isSwimming
+                ? "animate-[mw-swim-bob_2.4s_ease-in-out_infinite]"
+                : isNapping
+                  ? "animate-[mw-nap-breathe_3.4s_ease-in-out_infinite]"
+                  : isEating
+                    ? "animate-[mw-munch_.48s_ease-in-out_infinite]"
+                    : isZooming
+                      ? "animate-[mw-waddle_.2s_ease-in-out_infinite]"
+                      : isClimbing
+                        ? "animate-[mw-waddle_.28s_ease-in-out_infinite]"
+                        : isWalking
+                          ? "animate-[mw-waddle_.38s_ease-in-out_infinite]"
+                          : happy
+                            ? "animate-[mw-hop_.7s_ease-out_2]"
+                            : "animate-[mw-bob_2.6s_ease-in-out_infinite]";
+
+        const anchor = petAnchorAt(pet.species, effectiveStage, m.pos.x, m.pos.y);
+
+        return (
+          <PetActorView
+            key={pet.id}
+            outerRef={getPetRefObj(pet.id)}
+            species={pet.species}
+            coat={pet.coat}
+            stage={effectiveStage}
+            pose={pose}
+            facing={ui?.facing ?? m.facing}
+            x={anchor.x}
+            bottom={anchor.bottom}
+            zIndex={isNapping ? depthZ(77.6) : isSwimming ? depthZ(35.8) : depthZ(m.pos.y)}
+            name={petLabel(pet)}
+            hatching={pet.isStarter && hatching}
+            sleepy={sleepy}
+            hibernating={pet.isStarter && petMood === "hibernating"}
+            radiant={pet.isRadiant}
+            reducedMotion={reducedMotion}
+            isWalking={isWalking}
+            isZooming={isZooming}
+            isClimbing={isClimbing}
+            isNapping={isNapping}
+            isSwimming={isSwimming}
+            hopKey={hopKey}
+            motionClassName={motionClass}
+            decorateMode={decorateMode}
+            equippedHats={wearablesForPet(pet)}
+            hearts={petHearts[pet.id] ?? []}
+            showZzz={sleepy}
+            testIdPrefix={pet.id}
+            ariaLabel={isEgg ? "Tap or rub the egg" : `Interact with ${petLabel(pet)} (${SPECIES_CATALOG[pet.species].label})`}
+            onPointerDown={onPetPointerDown(pet)}
+            onPointerMove={onPetPointerMove(pet)}
+            onPointerUp={onPetPointerUp(pet)}
+            onPointerCancel={onPetPointerCancel}
+            onClick={() => {
+              if (decorateModeRef.current) return;
+              if (Date.now() - lastPetPointerUpAtRef.current < 150) return;
+              handlePetSimpleTap(pet);
+            }}
+          >
+            {pet.id === selectedPet.id && pops.length > 0
+              ? pops.map((p, i) => (
+                  <span
+                    key={p.id}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute left-1/2 animate-[mw-float-up_1.4s_ease-out_forwards] font-pixel text-[12px] whitespace-nowrap [text-shadow:1px_1px_0_#FFF9E6,-1px_-1px_0_#FFF9E6,1px_-1px_0_#FFF9E6,-1px_1px_0_#FFF9E6] ${
+                      p.tone === "star" ? "text-[#C99A1E]" : p.tone === "level" ? "text-sage-deep" : "text-[#D97830]"
+                    }`}
+                    style={{ top: `${2 - i * 12}%`, animationDelay: `${i * 150}ms` }}
+                  >
+                    {p.text}
+                  </span>
+                ))
+              : null}
+          </PetActorView>
+        );
+      });
+
+  // Render hidden gift sparkle badges for unfound gifts meant for the viewer on this wing
+  const renderHiddenGifts = (wing: WingId) =>
+    hiddenGifts
+      .filter((g) => g.isForViewer && !g.foundAt && wingForRoom(g.room) === wing)
+      .map((gift) => {
+        const pt = resolveGiftCoords(gift.room, gift.hotspotKey);
+        return (
+          <button
+            key={gift.id}
+            type="button"
+            data-hidden-gift={gift.id}
+            disabled={revealingGiftId === gift.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              void onHiddenGiftTap(gift);
+            }}
+            aria-label={`Discover hidden gift in ${ROOMS[gift.room].label}`}
+            title="Psst! Tap to open a hidden gift!"
+            className={`absolute grid h-[30px] w-[30px] -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/95 text-[14px] shadow-[0_2px_0_var(--color-ink)] animate-[mw-gift-wiggle_1.8s_ease-in-out_infinite] outline-none focus-visible:ring-2 focus-visible:ring-yolk ${
+              decorateMode ? "pointer-events-none opacity-40" : ""
+            }`}
+            style={{ left: `${pt.x}%`, top: `${pt.y}%`, zIndex: 990 }}
+          >
+            <span aria-hidden="true">🎁</span>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-1.5 -right-1 text-[9px] text-yolk animate-[mw-sparkle_1.4s_ease-in-out_infinite]"
+            >
+              ✦
+            </span>
+          </button>
+        );
+      });
+
+  // Render Decorate Mode slot badges for one wing
+  const renderDecorateBadges = (wing: WingId) => {
+    if (!decorateMode) return null;
+    const wingRooms = ALL_WING_ROOMS[wing];
+    return (
+      <>
+        {wingRooms.flatMap((floorId) =>
+          slotsForRoom(floorId)
+            .filter((slot) => slot.kind !== "shelf")
+            .map((slot) => {
+              const pt = slotCenterPct(floorId, slot.id);
+              const occupied = placedSlotMaps[floorId].get(slot.id);
+              return (
+                <button
+                  key={`${slot.room}:${slot.id}`}
+                  type="button"
+                  data-decor-slot-badge={`${slot.room}:${slot.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    playTap();
+                    onSelectSlot(slot);
+                  }}
+                  aria-label={`${occupied ? `Change ${occupied.name} in` : "Place decor on"} ${ROOMS[floorId].label} ${slot.label}`}
+                  title={occupied ? `${slot.label}: ${occupied.name}` : `Empty: ${slot.label}`}
+                  className={`absolute grid h-[36px] w-[36px] min-h-[36px] min-w-[36px] cursor-pointer place-items-center rounded-[10px] border-2 border-dashed transition-transform active:scale-95 ${
+                    occupied
+                      ? "border-terracotta bg-cream/40 text-ink"
+                      : "border-ink bg-cream/92 text-ink animate-[mw-slot-pulse_1.7s_ease-in-out_infinite]"
+                  }`}
+                  style={{ left: `${pt.x}%`, top: `${pt.y}%`, transform: "translate(-50%, -50%)", zIndex: 1100 }}
+                >
+                  {occupied ? (
+                    <span className="absolute -top-2 -right-2 grid h-5 w-5 place-items-center rounded-full border-[1.5px] border-ink bg-butter font-pixel text-[10px] leading-none font-black text-ink shadow-[0_1px_0_var(--color-ink)]">
+                      ✎
+                    </span>
+                  ) : (
+                    <span className="font-pixel text-[14px] leading-none font-black">+</span>
+                  )}
+                </button>
+              );
+            }),
+        )}
+        {wing === "cottage" ? (
+          <div
+            data-shelf-badge-strip="true"
+            className="absolute flex items-center gap-[6px] rounded-[12px] border-[1.5px] border-ink/80 bg-[#FFFDF5]/92 px-1.5 py-1 shadow-[0_2px_0_rgba(74,63,53,0.22)]"
+            style={{ left: "44.2%", top: "69.5%", transform: "translate(-50%, -50%)", zIndex: 1110 }}
+          >
+            {slotsForRoom("living")
+              .filter((slot) => slot.kind === "shelf")
+              .map((slot, shelfIdx) => {
+                const occupied = placedSlotMaps.living.get(slot.id);
+                return (
+                  <button
+                    key={`${slot.room}:${slot.id}`}
+                    type="button"
+                    data-decor-slot-badge={`${slot.room}:${slot.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      playTap();
+                      onSelectSlot(slot);
+                    }}
+                    aria-label={`${occupied ? `Change ${occupied.name} in` : "Place decor on"} ${ROOMS.living.label} ${slot.label}`}
+                    className={`relative grid h-[32px] w-[32px] min-h-[32px] min-w-[32px] cursor-pointer place-items-center rounded-[8px] border-2 border-dashed transition-transform active:scale-95 ${
+                      occupied ? "border-terracotta bg-butter/85 text-ink" : "border-ink bg-cream text-ink hover:bg-[#FFF5D6]"
+                    }`}
+                  >
+                    <span className="font-pixel text-[11px] leading-none font-black">{occupied ? "✎" : "+"}</span>
+                    <span aria-hidden="true" className="pointer-events-none absolute right-[2px] bottom-[1px] font-pixel text-[6.5px] leading-none text-ink/55">
+                      {shelfIdx + 1}
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
+        ) : null}
+      </>
     );
-  }, [leftTime, rightTime, calHeader, hatching, isEgg, measureLayoutCache, syncDuckDomPosition]);
+  };
 
-  return (
+  // Render transient room particles filtered to one wing
+  const renderWingParticles = (wing: WingId) => (
+    <>
+      {ripples
+        .filter((r) => r.wing === wing)
+        .map((r) => (
+          <span
+            key={r.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute h-[2.4%] w-[8.5%] rounded-[50%] border-2 border-yolk bg-butter/30 animate-[mw-ripple_.7s_ease-out_forwards]"
+            style={{ left: `${r.x}%`, top: `${r.y}%`, zIndex: Math.max(200, depthZ(r.y) - 5) }}
+          />
+        ))}
+      {arrivalPuffs
+        .filter((p) => p.wing === wing)
+        .map((p) => (
+          <span
+            key={p.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute flex aspect-square w-[10%] items-center justify-center rounded-full border-2 border-yolk bg-[#FFF9E6]/65 text-[15px] text-yolk animate-[mw-arrival-puff_.65s_ease-out_forwards] [text-shadow:0_0_4px_#fff]"
+            style={{ left: `${p.x}%`, top: `${p.y}%`, zIndex: 980 }}
+          >
+            ✦
+          </span>
+        ))}
+      {roomHearts
+        .filter((h) => h.wing === wing)
+        .map((h) => (
+          <span
+            key={h.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute animate-[mw-heart_1.1s_ease-out_forwards] text-[clamp(12px,3.4vw,15px)] text-terracotta"
+            style={{ left: `${h.x}%`, top: `${h.y}%`, zIndex: 965, ["--drift" as string]: `${h.dx ?? 0}px` }}
+          >
+            <PixelHeart />
+          </span>
+        ))}
+      {leaves
+        .filter((l) => l.wing === wing)
+        .map((l) => (
+          <span
+            key={l.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute h-[1.1%] w-[2.4%] rounded-[2px] border border-ink/40 animate-[mw-leaf_1.35s_ease-in-out_forwards]"
+            style={{
+              left: `${l.x}%`,
+              top: `${l.y}%`,
+              backgroundColor: l.color,
+              animationDelay: `${l.delay ?? 0}ms`,
+              zIndex: 955,
+              ["--dx" as string]: `${l.dx ?? 0}px`,
+            }}
+          />
+        ))}
+      {steams
+        .filter((s) => s.wing === wing)
+        .map((s) => (
+          <span
+            key={s.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute h-[0.95%] w-[1.2%] rounded-full bg-cream/90 animate-[mw-steam_1.05s_ease-out_forwards]"
+            style={{
+              left: `${s.x}%`,
+              top: `${s.y}%`,
+              animationDelay: `${s.delay ?? 0}ms`,
+              zIndex: 958,
+              ["--dx" as string]: `${s.dx ?? 0}px`,
+            }}
+          />
+        ))}
+      {sunMotes
+        .filter((m) => m.wing === wing)
+        .map((m) => (
+          <span
+            key={m.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute aspect-square w-[1.0%] rounded-[1px] bg-[#FFF5B2] animate-[mw-mote_2s_ease-out_forwards] shadow-[0_0_4px_#FFE878]"
+            style={{
+              left: `${m.x}%`,
+              top: `${m.y}%`,
+              animationDelay: `${m.delay ?? 0}ms`,
+              zIndex: 950,
+              ["--dx" as string]: `${m.dx ?? 0}px`,
+              ["--dy" as string]: `${m.dy ?? 0}px`,
+            }}
+          />
+        ))}
+      {dust
+        .filter((d) => d.wing === wing)
+        .map((d) => (
+          <span
+            key={d.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute h-[0.8%] w-[1.8%] rounded-[2px] bg-[#E8D5B5] animate-[mw-dust_.5s_ease-out_forwards]"
+            style={{
+              left: `${d.x}%`,
+              top: `${d.y}%`,
+              zIndex: Math.max(10, depthZ(d.y) - 2),
+              ["--dx" as string]: `${d.dx ?? 0}px`,
+            }}
+          />
+        ))}
+      {zoomSparkles
+        .filter((s) => s.wing === wing)
+        .map((s) => (
+          <span
+            key={s.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute text-[11px] text-yolk animate-[mw-zoom-sparkle_.5s_ease-out_forwards] [text-shadow:0_0_2px_#fff]"
+            style={{ left: `${s.x}%`, top: `${s.y}%`, zIndex: Math.max(10, depthZ(s.y) - 2) }}
+          >
+            ✦
+          </span>
+        ))}
+      {crumbs
+        .filter((c) => c.wing === wing)
+        .map((c) => (
+          <span
+            key={c.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute aspect-square w-[0.95%] rounded-[1px] border border-ink/35 animate-[mw-crumb_.62s_ease-out_forwards]"
+            style={{
+              left: `${c.x}%`,
+              top: `${c.y}%`,
+              backgroundColor: c.color,
+              zIndex: 960,
+              ["--dx" as string]: `${c.dx ?? 0}px`,
+            }}
+          />
+        ))}
+      {splashes
+        .filter((sp) => sp.wing === wing)
+        .map((sp) => (
+          <span
+            key={sp.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute aspect-square w-[1.25%] rounded-[2px] border border-white/70 bg-[#9AE5F3] animate-[mw-splash-drop_.7s_ease-out_forwards]"
+            style={{ left: `${sp.x}%`, top: `${sp.y}%`, zIndex: 960, ["--dx" as string]: `${sp.dx ?? 0}px` }}
+          />
+        ))}
+      {starSparkles
+        .filter((st) => st.wing === wing)
+        .map((st) => (
+          <span
+            key={st.id}
+            aria-hidden="true"
+            className="pointer-events-none absolute text-[13px] text-[#FFF7BA] animate-[mw-star-twinkle_1.35s_ease-out_forwards] [text-shadow:0_0_5px_#FFD54F]"
+            style={{ left: `${st.x}%`, top: `${st.y}%`, animationDelay: `${st.delay ?? 0}ms`, zIndex: 960 }}
+          >
+            ✦
+          </span>
+        ))}
+      {dragTreat && dragTreat.wing === wing ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute aspect-square w-[2.6%] -translate-x-1/2 -translate-y-1/2 rounded-[3px] border-[1.5px] border-ink bg-yolk shadow-[0_2px_0_rgba(74,63,53,.4)]"
+          style={{ left: `${dragTreat.pos.x}%`, top: `${dragTreat.pos.y}%`, zIndex: 995 }}
+        />
+      ) : null}
+      {tossedTreat && tossedTreat.wing === wing ? (
+        <span
+          key={tossedTreat.id}
+          aria-hidden="true"
+          className="pointer-events-none absolute aspect-square w-[2.2%] rounded-[3px] border-[1.5px] border-ink bg-yolk shadow-[0_1px_0_rgba(74,63,53,.35)] animate-[mw-treat-bounce_.4s_ease-out_forwards]"
+          style={{ left: `${tossedTreat.x}%`, top: `${tossedTreat.y}%`, zIndex: Math.max(10, depthZ(tossedTreat.y) - 2) }}
+        />
+      ) : null}
+    </>
+  );
+
+  // Selected pet floating plate + speech bubble (rendered inside the owning wing wrapper)
+  const renderSelectedOverlay = (wing: WingId) => {
+    if (selVisualWing !== wing) return null;
+    return (
+      <>
+        {showPlate ? (
+          <button
+            ref={plateRef}
+            type="button"
+            data-duck-exp-plate="true"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (plateResetTimerRef.current) clearTimeout(plateResetTimerRef.current);
+              platePointerDownRef.current = true;
+            }}
+            onPointerCancel={() => {
+              if (plateResetTimerRef.current) clearTimeout(plateResetTimerRef.current);
+              platePointerDownRef.current = false;
+            }}
+            onPointerUp={() => {
+              if (plateResetTimerRef.current) clearTimeout(plateResetTimerRef.current);
+              plateResetTimerRef.current = setTimeout(() => {
+                platePointerDownRef.current = false;
+                plateResetTimerRef.current = null;
+              }, 500);
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (plateResetTimerRef.current) clearTimeout(plateResetTimerRef.current);
+              const hadDown = platePointerDownRef.current;
+              platePointerDownRef.current = false;
+              const pointerType = "pointerType" in e.nativeEvent ? (e.nativeEvent as PointerEvent).pointerType : "";
+              if ((e.detail > 0 || Boolean(pointerType)) && !hadDown) return;
+              setBowlMenuOpen(false);
+              playTap();
+              onOpenSheet("pet");
+            }}
+            aria-label={`${selectedName}, ${plateProgress.label}. Open pet status.`}
+            className="pointer-events-auto absolute flex min-h-[24px] cursor-pointer items-start justify-center pt-[2px] outline-none select-none focus-visible:rounded-[8px] focus-visible:ring-2 focus-visible:ring-yolk"
+            style={{ left: "10px", top: "10px", zIndex: 1035 }}
+          >
+            <span
+              key={`exp-${expPulseKey}`}
+              className={`inline-flex items-center gap-[4px] rounded-[7px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[5px] py-[2px] shadow-[0_1.5px_0_var(--color-ink)] ${
+                expPulseKey > 0 ? "animate-[mw-exp-shimmer_.9s_ease-out] motion-reduce:animate-none" : ""
+              }`}
+            >
+              <span className="max-w-[60px] truncate text-[7.5px] leading-none font-black whitespace-nowrap text-ink tabular-nums">
+                {plateProgress.label}
+              </span>
+              <span
+                role="progressbar"
+                aria-label={plateProgress.ariaLabel}
+                aria-valuemin={0}
+                aria-valuemax={plateProgress.max}
+                aria-valuenow={plateProgress.val}
+                className="relative h-[6px] w-[38px] overflow-hidden rounded-[3px] border border-ink bg-[#E8EEDB]"
+              >
+                <span
+                  className="block h-full bg-[linear-gradient(90deg,#8BB985,#F4C95D)] transition-[width] duration-500 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none"
+                  style={{ width: `${plateProgress.pct}%` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(90deg,transparent_0_6px,rgba(74,63,53,.14)_6px_7px)]"
+                />
+              </span>
+            </span>
+          </button>
+        ) : null}
+
+        {!decorateMode ? (
+          <div
+            ref={bubbleRef}
+            key={bubbleKey}
+            aria-live="polite"
+            data-duck-bubble="true"
+            className={`absolute z-[1040] max-w-[min(216px,58%)] animate-[mw-fade-in_.2s_ease-out] ${
+              bubbleCta ? "pointer-events-auto" : "pointer-events-none"
+            }`}
+            style={{ left: "10px", top: "10px" }}
+          >
+            <div className="relative flex flex-col items-center gap-1 rounded-[9px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-2 py-[3px] text-center text-[9.5px] leading-tight font-bold text-ink shadow-[0_2px_0_rgba(74,63,53,0.2)]">
+              <span className="line-clamp-2 break-words">{bubbleText}</span>
+              {bubbleCta ? (
+                bubbleCta.kind === "url" ? (
+                  <a
+                    href={bubbleCta.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-full border-[1.5px] border-ink bg-butter px-2.5 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)]"
+                  >
+                    {bubbleCta.label}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTransientVisible(false);
+                      playTap();
+                      if (bubbleCta.kind === "decorate") {
+                        onToggleDecorate(true);
+                      } else if (bubbleCta.kind === "gifts") {
+                        if (bubbleCta.room && bubbleCta.hotspotKey) {
+                          onHideGiftAt?.(bubbleCta.room, bubbleCta.hotspotKey);
+                        }
+                        onOpenSheet("gifts");
+                      } else {
+                        onOpenSheet(bubbleCta.kind);
+                      }
+                    }}
+                    className="rounded-full border-[1.5px] border-ink bg-butter px-2.5 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)] active:translate-y-[1px]"
+                  >
+                    {bubbleCta.label}
+                  </button>
+                )
+              ) : null}
+              <span
+                ref={bubbleTailRef}
+                aria-hidden="true"
+                className="absolute -bottom-[5px] left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-solid border-ink bg-[#FFFDF5]"
+                style={{ borderTopWidth: "0px", borderLeftWidth: "0px", borderRightWidth: "1.5px", borderBottomWidth: "1.5px" }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {activeConfettiKey > 0 ? (
+          <div
+            className="pointer-events-none absolute inset-x-0 z-[1060]"
+            style={{
+              top: `${wingYToWrapperPct(FLOOR_BANDS[selVisualRoom].yMin)}%`,
+              height: `${wingYToWrapperPct(FLOOR_BANDS[selVisualRoom].yMax) - wingYToWrapperPct(FLOOR_BANDS[selVisualRoom].yMin)}%`,
+            }}
+          >
+            <ConfettiBurst key={activeConfettiKey} originY="45%" />
+          </div>
+        ) : null}
+      </>
+    );
+  };
+
+  // Wing doorway edge portal pills
+  const renderEdgePortals = (wing: WingId) =>
+    decorateMode
+      ? null
+      : ALL_WING_ROOMS[wing].map((r) => {
+          const p = PORTAL_EDGE_LABELS[r];
+          const sideClass = p.side === "right" ? "right-1" : "left-1";
+          return (
+            <button
+              key={`edge-portal-${r}`}
+              type="button"
+              data-portal={`edge-${r}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onWingPortalTap(r, p.targetRoom);
+              }}
+              aria-label={`Go to ${ROOMS[p.targetRoom].label}`}
+              className={`absolute ${sideClass} z-[1025] -translate-y-1/2 cursor-pointer rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/92 px-2 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] backdrop-blur-[1px] transition hover:bg-butter active:scale-95`}
+              style={{ top: `${wingYToWrapperPct(p.yPct)}%` }}
+            >
+              {p.label}
+            </button>
+          );
+        });
+
+  const renderFloorMarkers = (wing: WingId) => {
+    const list = wing === "cottage" ? STACKED_FLOOR_ORDER : ANNEX_FLOOR_ORDER;
+    return list.map((fm) => {
+      const hasPetHere = allPets.some(
+        (pet) => (petVisualUi[pet.id]?.visualRoom ?? pet.room) === fm.id,
+      );
+      const isSelectedHere = selVisualRoom === fm.id;
+      return (
+        <div
+          key={`marker-${fm.id}`}
+          data-floor-marker={fm.id}
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-1.5 z-[1020] inline-flex -translate-y-1/2 items-center gap-1 rounded-[6px] border px-1 py-0.5 font-pixel text-[8px] leading-none tracking-tight ${
+            isSelectedHere
+              ? "border-ink/55 bg-[#FFF9E6]/92 text-ink shadow-[0_1px_0_rgba(74,63,53,0.12)]"
+              : "border-ink/15 bg-[#EEF6EB]/80 text-ink/50"
+          }`}
+          style={{ top: `${wingYToWrapperPct(FLOOR_BANDS[fm.id].centerY)}%` }}
+        >
+          <span>{fm.floor}</span>
+          {hasPetHere ? <span className={`inline-block h-1.5 w-1.5 rounded-full ${isSelectedHere ? "bg-terracotta" : "bg-sage-deep"}`} /> : null}
+        </div>
+      );
+    });
+  };
+
+  // -------------------- West Wing Panel (`cottage`) --------------------
+  const cottagePanel = (
     <div
-      ref={wrapperRef}
+      ref={(el) => {
+        wingWrapRefs.current.cottage = el;
+      }}
+      data-wing-panel="cottage"
       data-cottage-stage="true"
+      aria-hidden={!sideBySide && activeWing !== "cottage"}
       onContextMenu={(e) => e.preventDefault()}
-      className="mw-no-callout relative isolate z-0 w-full overflow-clip select-none"
+      className="mw-no-callout relative isolate z-0 w-full shrink-0 overflow-clip select-none"
       style={{
         aspectRatio: `100 / ${COTTAGE_ZOOM.containerAspectPct}`,
         background: ROOM_BACKDROP,
         WebkitTouchCallout: "none",
       }}
     >
-      {/* Subtle architectural floor markers tucked gently outside the left cottage wall */}
-      {STACKED_FLOOR_ORDER.map((floorMeta) => {
-        const isDuckHere = effectiveDuckRoom === floorMeta.id;
-        return (
-          <div
-            key={`marker-${floorMeta.id}`}
-            data-floor-marker={floorMeta.id}
-            aria-hidden="true"
-            className={`pointer-events-none absolute left-1.5 z-[1050] inline-flex -translate-y-1/2 items-center gap-1 rounded-[6px] border px-1 py-0.5 font-pixel text-[8px] leading-none tracking-tight ${
-              isDuckHere
-                ? "border-ink/45 bg-[#FFF9E6]/92 text-ink shadow-[0_1px_0_rgba(74,63,53,0.12)]"
-                : "border-ink/15 bg-[#EEF6EB]/80 text-ink/50"
-            }`}
-            style={{ top: `${cottageYToWrapperPct(FLOOR_BANDS[floorMeta.id].centerY)}%` }}
-          >
-            <span>{floorMeta.floor}</span>
-            {isDuckHere ? <span className="inline-block h-1.5 w-1.5 rounded-full bg-terracotta" /> : null}
-          </div>
-        );
-      })}
+      {renderFloorMarkers("cottage")}
+      {renderEdgePortals("cottage")}
 
-      {/* ONE SINGLE UNIFIED 756x1344 3-STORY CONNECTED COTTAGE PLANE */}
       <div
-        ref={cottagePlaneRef}
-        onPointerDown={onCottagePointerDown}
-        onPointerMove={onCottagePointerMove}
-        onPointerUp={onCottagePointerUp}
-        onPointerCancel={onCottagePointerCancel}
+        ref={(el) => {
+          wingPlaneRefs.current.cottage = el;
+        }}
+        onPointerDown={onWingPointerDown("cottage")}
+        onPointerMove={onWingPointerMove("cottage")}
+        onPointerUp={onWingPointerUp("cottage")}
+        onPointerCancel={onWingPointerCancel}
         onContextMenu={(e) => e.preventDefault()}
         data-floor-layer="true"
         className="mw-no-callout absolute cursor-pointer touch-manipulation select-none"
@@ -2770,7 +4083,7 @@ export function IsometricRoomStage({
       >
         <img
           src={COTTAGE_IMAGE}
-          alt="Connected three-story isometric cottage"
+          alt="West Wing: Conservatory, Attic Loft, and Living Room"
           draggable={false}
           onContextMenu={(e) => e.preventDefault()}
           data-floor-layer="true"
@@ -2778,33 +4091,22 @@ export function IsometricRoomStage({
           style={{ WebkitTouchCallout: "none" }}
         />
 
-        {/* Invisible semantic floor scroll bands for scrollToFloor, IntersectionObserver & "Find Mochi" */}
-        {STACKED_FLOOR_ORDER.map((floorMeta) => {
-          const band = FLOOR_BANDS[floorMeta.id];
-          return (
-            <div
-              key={`band-${floorMeta.id}`}
-              data-floor-id={floorMeta.id}
-              aria-label={ROOMS[floorMeta.id].label}
-              className="pointer-events-none absolute inset-x-0"
-              style={{
-                top: `${band.yMin}%`,
-                height: `${band.yMax - band.yMin}%`,
-              }}
-            />
-          );
-        })}
+        {STACKED_FLOOR_ORDER.map((fm) => (
+          <div
+            key={`band-${fm.id}`}
+            data-floor-id={fm.id}
+            aria-label={ROOMS[fm.id].label}
+            className="pointer-events-none absolute inset-x-0"
+            style={{ top: `${FLOOR_BANDS[fm.id].yMin}%`, height: `${FLOOR_BANDS[fm.id].yMax - FLOOR_BANDS[fm.id].yMin}%` }}
+          />
+        ))}
 
-        {/* ==================== 1F LIVING ROOM ==================== */}
+        {/* 1F Sunbeam */}
         <div
           key={`sun-${sunPulseKey}`}
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 ${
-            sunPulseKey > 0
-              ? "animate-[mw-sunbeam_2.2s_ease-out_forwards]"
-              : rightDaylight
-                ? "opacity-[0.18]"
-                : "opacity-[0.04]"
+            sunPulseKey > 0 ? "animate-[mw-sunbeam_2.2s_ease-out_forwards]" : rightDaylight ? "opacity-[0.18]" : "opacity-[0.04]"
           }`}
           style={{
             zIndex: 660,
@@ -2815,59 +4117,41 @@ export function IsometricRoomStage({
           }}
         />
 
+        {/* Calendar Wall Layer */}
         <div
           key={`cal-layer-${jiggleKeys.calendar ?? 0}`}
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 ${
-            jiggleKeys.calendar ? "animate-[mw-cal-bounce_.48s_ease-out]" : ""
-          }`}
+          className={`pointer-events-none absolute inset-0 ${jiggleKeys.calendar ? "animate-[mw-cal-bounce_.48s_ease-out]" : ""}`}
           style={{ zIndex: 690, transformOrigin: "56.28% 67.6%" }}
         >
-          <img
-            src={HOUSE_LAYER_CALENDAR}
-            alt=""
-            draggable={false}
-            onContextMenu={(e) => e.preventDefault()}
-            className="mw-no-callout pixelated h-full w-full select-none"
-            style={{ WebkitTouchCallout: "none" }}
-          />
+          <img src={HOUSE_LAYER_CALENDAR} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
         </div>
 
-        {/* Bed front rim cleanly layers OVER the napping duck in the 1F bed (duck napping z=776, rim z=782) */}
+        {/* Bed front rim over napping duck */}
         <img
           src={HOUSE_LAYER_BED_RIM}
           alt=""
           aria-hidden="true"
           draggable={false}
-          onContextMenu={(e) => e.preventDefault()}
           className="mw-no-callout pixelated pointer-events-none absolute inset-0 h-full w-full select-none"
-          style={{ zIndex: 782, WebkitTouchCallout: "none" }}
+          style={{ zIndex: 782 }}
         />
 
+        {/* Potted Plant Layer */}
         <div
           key={`plant-layer-${jiggleKeys.plant ?? 0}`}
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 ${
-            jiggleKeys.plant ? "animate-[mw-plant-rustle_.55s_ease-out]" : ""
-          }`}
-          style={{ zIndex: plantZ, transformOrigin: "71.96% 84.67%" }}
+          className={`pointer-events-none absolute inset-0 ${jiggleKeys.plant ? "animate-[mw-plant-rustle_.55s_ease-out]" : ""}`}
+          style={{ zIndex: depthZ(84.67), transformOrigin: "71.96% 84.67%" }}
         >
-          <img
-            src={HOUSE_LAYER_PLANT}
-            alt=""
-            draggable={false}
-            onContextMenu={(e) => e.preventDefault()}
-            className="mw-no-callout pixelated h-full w-full select-none"
-            style={{ WebkitTouchCallout: "none" }}
-          />
+          <img src={HOUSE_LAYER_PLANT} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
         </div>
 
-        {/* Left window: Montreal snowy twilight / bright winter morning + diegetic clock plaque */}
+        {/* Left Timezone Window + Live Weather Overlay */}
         <button
           type="button"
-          onClick={onMontrealWindowTap}
-          aria-label={`Check ${partners.you.cityLabel} window (${partners.you.name}, ${leftTime}, ${leftAwake ? "awake" : "asleep"}${leftIsYou ? ", you" : ""})`}
-          title={`${partners.you.name} · ${partners.you.cityLabel} ${leftTime} (${leftAwake ? "awake" : "asleep"})${leftIsYou ? " (you)" : ""}`}
+          onClick={onLeftWindowTap}
+          aria-label={`Check ${partners.you.cityLabel} window (${partners.you.name}, ${leftTime})`}
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
           style={{
             left: `${ROOM_HOTSPOTS.leftWindow.left}%`,
@@ -2877,57 +4161,29 @@ export function IsometricRoomStage({
             zIndex: 668,
           }}
         >
-          {leftDaylight ? (
-            <span
-              aria-hidden="true"
-              data-window-tint="left-day"
-              className="pointer-events-none absolute inset-0 overflow-hidden bg-[#DCEEFF]/45"
-              style={{
-                clipPath: LEFT_WINDOW_GLASS_CLIP,
-                backgroundImage:
-                  "linear-gradient(155deg, rgba(255,253,240,0.48) 0%, rgba(220,238,255,0.42) 55%, rgba(190,224,255,0.28) 100%)",
-              }}
-            />
-          ) : null}
+          <WindowWeatherOverlay weather={leftWeather} daylight={leftDaylight} clipPath={LEFT_WINDOW_GLASS_CLIP} side="left" reducedMotion={reducedMotion} />
           {!decorateMode ? (
             <span
               data-window-clock="left"
-              className="absolute bottom-[calc(100%+4px)] left-[48%] inline-flex w-max max-w-[168px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[8.5px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
+              className="absolute bottom-[calc(100%+4px)] left-[48%] inline-flex w-max max-w-[172px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[8.5px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
             >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-[5px] w-[5px] shrink-0 rounded-full border border-ink ${
-                  leftAwake ? "bg-sage-deep" : "bg-[#7D8FB8]"
-                }`}
-              />
-              <span className="max-w-[78px] truncate uppercase">{partners.you.cityLabel}</span>
+              <span aria-hidden="true" className={`inline-block h-[5px] w-[5px] shrink-0 rounded-full border border-ink ${leftAwake ? "bg-sage-deep" : "bg-[#7D8FB8]"}`} />
+              <span className="max-w-[68px] truncate uppercase">{partners.you.cityLabel}</span>
               <span className="tabular-nums">{leftTime}</span>
-              <span aria-hidden="true" className="text-[8px]">{leftDaylight ? "☀️" : "🌙"}</span>
-              {leftIsYou ? (
-                <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[7px] font-black leading-none text-cream">
-                  YOU
-                </span>
-              ) : null}
+              <span aria-hidden="true" className="text-[8px]">
+                {weatherEmoji(leftWeather?.kind, leftDaylight)}
+                {leftWeather?.tempC !== null && leftWeather?.tempC !== undefined ? ` ${leftWeather.tempC}°` : ""}
+              </span>
+              {leftIsYou ? <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[7px] font-black leading-none text-cream">YOU</span> : null}
             </span>
           ) : null}
           {snowBurst ? (
-            <span
-              key={snowBurst.id}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 overflow-hidden"
-              style={{ clipPath: LEFT_WINDOW_GLASS_CLIP }}
-            >
+            <span key={snowBurst.id} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden" style={{ clipPath: LEFT_WINDOW_GLASS_CLIP }}>
               {snowBurst.flakes.map((f, i) => (
                 <span
                   key={i}
                   className="absolute -top-1 rounded-[1px] bg-white animate-[mw-snow_2.1s_linear_forwards] shadow-[0_0_2px_rgba(255,255,255,.9)]"
-                  style={{
-                    left: `${f.x}%`,
-                    width: `${f.size}px`,
-                    height: `${f.size}px`,
-                    animationDelay: `${f.delay}ms`,
-                    ["--dx" as string]: `${f.dx}px`,
-                  }}
+                  style={{ left: `${f.x}%`, width: `${f.size}px`, height: `${f.size}px`, animationDelay: `${f.delay}ms`, ["--dx" as string]: `${f.dx}px` }}
                 />
               ))}
             </span>
@@ -2940,17 +4196,15 @@ export function IsometricRoomStage({
           alt=""
           aria-hidden="true"
           draggable={false}
-          onContextMenu={(e) => e.preventDefault()}
           className="mw-no-callout pixelated pointer-events-none absolute inset-0 h-full w-full select-none"
-          style={{ zIndex: 685, WebkitTouchCallout: "none" }}
+          style={{ zIndex: 685 }}
         />
 
-        {/* Right window: Home golden sunbeam / cozy indigo night sky + diegetic clock plaque */}
+        {/* Right Timezone Window + Live Weather Overlay */}
         <button
           type="button"
-          onClick={onHomeWindowTap}
-          aria-label={`Check ${partners.partner.cityLabel} window (${partners.partner.name}, ${rightTime}, ${rightAwake ? "awake" : "asleep"}${rightIsYou ? ", you" : ""})`}
-          title={`${partners.partner.name} · ${partners.partner.cityLabel} ${rightTime} (${rightAwake ? "awake" : "asleep"})${rightIsYou ? " (you)" : ""}`}
+          onClick={onRightWindowTap}
+          aria-label={`Check ${partners.partner.cityLabel} window (${partners.partner.name}, ${rightTime})`}
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
           style={{
             left: `${ROOM_HOTSPOTS.rightWindow.left}%`,
@@ -2960,67 +4214,30 @@ export function IsometricRoomStage({
             zIndex: 668,
           }}
         >
+          <WindowWeatherOverlay weather={rightWeather} daylight={rightDaylight} clipPath={RIGHT_WINDOW_GLASS_CLIP} side="right" reducedMotion={reducedMotion} />
           {!decorateMode ? (
             <span
               data-window-clock="right"
-              className="absolute bottom-[calc(100%+4px)] left-[52%] inline-flex w-max max-w-[168px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[8.5px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
+              className="absolute bottom-[calc(100%+4px)] left-[52%] inline-flex w-max max-w-[172px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[8.5px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
             >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-[5px] w-[5px] shrink-0 rounded-full border border-ink ${
-                  rightAwake ? "bg-sage-deep" : "bg-[#7D8FB8]"
-                }`}
-              />
-              <span className="max-w-[78px] truncate uppercase">{partners.partner.cityLabel}</span>
+              <span aria-hidden="true" className={`inline-block h-[5px] w-[5px] shrink-0 rounded-full border border-ink ${rightAwake ? "bg-sage-deep" : "bg-[#7D8FB8]"}`} />
+              <span className="max-w-[68px] truncate uppercase">{partners.partner.cityLabel}</span>
               <span className="tabular-nums">{rightTime}</span>
-              <span aria-hidden="true" className="text-[8px]">{rightDaylight ? "☀️" : "🌙"}</span>
-              {rightIsYou ? (
-                <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[7px] font-black leading-none text-cream">
-                  YOU
-                </span>
-              ) : null}
+              <span aria-hidden="true" className="text-[8px]">
+                {weatherEmoji(rightWeather?.kind, rightDaylight)}
+                {rightWeather?.tempC !== null && rightWeather?.tempC !== undefined ? ` ${rightWeather.tempC}°` : ""}
+              </span>
+              {rightIsYou ? <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[7px] font-black leading-none text-cream">YOU</span> : null}
             </span>
           ) : null}
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            style={{ clipPath: RIGHT_WINDOW_GLASS_CLIP }}
-          >
-            {!rightDaylight ? (
-              <span
-                data-window-tint="right-night"
-                className="relative block h-full w-full bg-[#2C3A66]/55"
-              >
-                {[
-                  { x: 32, y: 28, s: 2.5, d: 0 },
-                  { x: 56, y: 36, s: 2, d: 550 },
-                  { x: 72, y: 48, s: 2.5, d: 1100 },
-                  { x: 40, y: 54, s: 2, d: 1650 },
-                  { x: 64, y: 62, s: 1.5, d: 900 },
-                ].map((st, idx) => (
-                  <span
-                    key={idx}
-                    className="absolute rounded-[1px] bg-[#FFF7CC] animate-[mw-twinkle_2.8s_ease-in-out_infinite]"
-                    style={{
-                      left: `${st.x}%`,
-                      top: `${st.y}%`,
-                      width: `${st.s}px`,
-                      height: `${st.s}px`,
-                      animationDelay: `${st.d}ms`,
-                    }}
-                  />
-                ))}
-              </span>
-            ) : null}
-            {sunPulseKey > 0 ? (
+          {sunPulseKey > 0 ? (
+            <span aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden" style={{ clipPath: RIGHT_WINDOW_GLASS_CLIP }}>
               <span
                 key={`glow-${sunPulseKey}`}
-                className={`absolute inset-0 block h-full w-full animate-[mw-sunbeam_1.8s_ease-out_forwards] ${
-                  rightDaylight ? "bg-[#FFF2A8]" : "bg-[#B8CCF5]/65"
-                }`}
+                className={`absolute inset-0 block h-full w-full animate-[mw-sunbeam_1.8s_ease-out_forwards] ${rightDaylight ? "bg-[#FFF2A8]" : "bg-[#B8CCF5]/65"}`}
               />
-            ) : null}
-          </span>
+            </span>
+          ) : null}
           {!discovered.rightWindow && !decorateMode ? <AmbientGlint x={52} y={44} delayMs={1800} /> : null}
         </button>
 
@@ -3035,31 +4252,28 @@ export function IsometricRoomStage({
               onAction("prompt");
             }}
             aria-label="Open today's daily prompt"
-            title="Daily prompt waiting!"
             className="absolute cursor-pointer touch-manipulation outline-none transition-[transform,opacity] duration-150 hover:scale-110 active:scale-95"
-            style={{
-              left: `${PROMPT_ENVELOPE_ANCHOR.x}%`,
-              top: `${PROMPT_ENVELOPE_ANCHOR.y}%`,
-              transform: "translate(-50%, -50%)",
-              zIndex: 765,
-            }}
+            style={{ left: `${PROMPT_ENVELOPE_ANCHOR.x}%`, top: `${PROMPT_ENVELOPE_ANCHOR.y}%`, transform: "translate(-50%, -50%)", zIndex: 765 }}
           >
             <span className="relative grid h-[28px] w-[28px] place-items-center rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5] shadow-[0_2px_0_var(--color-ink)] animate-[mw-envelope-bob_2.1s_ease-in-out_infinite]">
               <PixelEnvelope />
-              <span
-                aria-hidden="true"
-                className="absolute -top-1 -right-1 h-2 w-2 rounded-full border border-ink bg-terracotta"
-              />
+              <span aria-hidden="true" className="absolute -top-1 -right-1 h-2 w-2 rounded-full border border-ink bg-terracotta" />
             </span>
           </button>
         ) : null}
 
-        {/* Wall Calendar Hotspot + diegetic tear-off countdown & quest badge */}
+        {/* Wall Calendar Badge */}
         <button
           type="button"
-          onClick={onCalendarTap}
-          aria-label={`Open Calendar and Daily Quests (${countdown.phase === "reunion" ? "Reunited" : `${countdown.daysLeft} days left`}, ${couple.currentStreak} day streak, ${questCounts.dailyDone} of ${questCounts.dailyTotal} daily quests done)`}
-          title="Calendar & Daily Quests"
+          onClick={() => {
+            if (decorateModeRef.current) return;
+            setBowlMenuOpen(false);
+            markDiscovered("calendar");
+            bumpJiggle("calendar");
+            playTap();
+            onOpenSheet("quests");
+          }}
+          aria-label={`Open Calendar and Daily Quests (${calHeader}, ${couple.currentStreak} day streak)`}
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
           style={{
             left: `${ROOM_HOTSPOTS.calendar.left}%`,
@@ -3074,7 +4288,7 @@ export function IsometricRoomStage({
               data-calendar-badge="true"
               className="absolute top-1/2 left-1/2 flex w-[46px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[5px] border-[1.5px] border-ink bg-[#FFFDF5] shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
             >
-              <span className="flex items-center justify-center gap-[1px] border-b border-ink bg-terracotta px-[2px] py-[2px] text-[8px] leading-none font-black whitespace-nowrap text-cream tabular-nums">
+              <span className="flex items-center justify-center border-b border-ink bg-terracotta px-[2px] py-[2px] text-[8px] leading-none font-black whitespace-nowrap text-cream tabular-nums">
                 {calHeader}
               </span>
               <span
@@ -3090,13 +4304,21 @@ export function IsometricRoomStage({
               </span>
             </span>
           ) : null}
-          {!discovered.calendar && !decorateMode ? <AmbientGlint x={52} y={40} delayMs={2600} /> : null}
         </button>
 
-        {/* Wooden Wall Shelf Hotspot */}
+        {/* Wooden Wall Shelf + Souvenirs */}
         <button
           type="button"
-          onClick={onShelfTap}
+          onClick={() => {
+            if (decorateModeRef.current) return;
+            markDiscovered("shelf");
+            playTap();
+            if (livingSouvenirs.length === 0) {
+              sayLocal("Shelf looks bare! Decorate it or visit Shop?", { kind: "decorate", label: "Decorate 🪄" });
+            } else {
+              sayLocal(`${livingSouvenirs.length} keepsake${livingSouvenirs.length === 1 ? "" : "s"} on display! 💛`, { kind: "shop", label: "Shop & Wardrobe 🛍️" });
+            }
+          }}
           aria-label="Check souvenir shelf"
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
           style={{
@@ -3106,51 +4328,45 @@ export function IsometricRoomStage({
             height: `${ROOM_HOTSPOTS.shelf.height}%`,
             zIndex: 695,
           }}
-        >
-          {!discovered.shelf && livingSouvenirs.length === 0 && !decorateMode ? (
-            <AmbientGlint x={50} y={48} delayMs={3200} />
-          ) : null}
-        </button>
-
-        {/* Equipped Montreal Souvenirs */}
+        />
         {livingSouvenirs.map(({ item, slotId }, i) => {
           const anchor = shelfAnchorFor(slotId, i);
           const jKey = jiggleKeys[`souvenir-${item.id}`] ?? 0;
           return (
-            <div
-              key={item.id}
-              className={`absolute aspect-square animate-[mw-pop-in_.4s_ease-out] ${decorateMode ? "pointer-events-none" : ""}`}
-              style={{ ...anchorStyle(anchor), zIndex: 715 }}
-            >
+            <div key={item.id} className={`absolute aspect-square animate-[mw-pop-in_.4s_ease-out] ${decorateMode ? "pointer-events-none" : ""}`} style={{ ...anchorStyle(anchor), zIndex: 715 }}>
               <button
                 key={`s-${jKey}`}
                 type="button"
                 tabIndex={decorateMode ? -1 : 0}
-                onClick={() => onSouvenirTap(item, anchor.x, anchor.bottom)}
+                onClick={() => {
+                  bumpJiggle(`souvenir-${item.id}`);
+                  const rx = SOUVENIR_REACTIONS[item.itemKey] ?? { line: `${item.name}! So cozy 💛`, effect: "maple" as const };
+                  if (rx.effect === "snow") {
+                    playSnowChime();
+                    spawnSnow();
+                  } else if (rx.effect === "steam") {
+                    playTap();
+                    spawnSteam("cottage", anchor.x, anchor.bottom);
+                  } else {
+                    playRustle();
+                    spawnLeavesAt("cottage", anchor.x, anchor.bottom - 1.2);
+                  }
+                  sayLocal(rx.line);
+                }}
                 aria-label={`Inspect ${item.name}`}
-                title={item.name}
-                className={`h-full w-full cursor-pointer outline-none transition-transform hover:scale-105 ${
-                  jKey > 0 ? "animate-[mw-jiggle_.5s_ease-out]" : ""
-                }`}
+                className={`h-full w-full cursor-pointer outline-none ${jKey > 0 ? "animate-[mw-jiggle_.5s_ease-out]" : ""}`}
               >
-                <img
-                  src={item.assetPath}
-                  alt={item.name}
-                  draggable={false}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className="mw-no-callout pixelated h-full w-full select-none"
-                  style={{ WebkitTouchCallout: "none" }}
-                />
+                <img src={item.assetPath} alt={item.name} draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
               </button>
             </div>
           );
         })}
 
-        {/* Woven Straw Bed Hotspot */}
+        {/* Straw Bed Hotspot */}
         <button
           type="button"
           onClick={onBedTap}
-          aria-label={isNapping ? "Wake duck from bed" : "Tuck duck into bed"}
+          aria-label="Tuck pet into straw bed"
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
           style={{
             left: `${ROOM_HOTSPOTS.bed.left}%`,
@@ -3159,14 +4375,19 @@ export function IsometricRoomStage({
             height: `${ROOM_HOTSPOTS.bed.height}%`,
             zIndex: 750,
           }}
-        >
-          {!discovered.bed && !isEgg && !decorateMode ? <AmbientGlint x={50} y={44} delayMs={1200} /> : null}
-        </button>
+        />
 
         {/* Potted Plant Hotspot */}
         <button
           type="button"
-          onClick={onPlantTap}
+          onClick={() => {
+            if (decorateModeRef.current) return;
+            markDiscovered("plant");
+            bumpJiggle("plant");
+            playRustle();
+            spawnLeavesAt("cottage", 71.96, 80.5);
+            sayLocal("*rustle rustle* Fresh indoor leaves! 🌿");
+          }}
           aria-label="Rustle the potted plant"
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
           style={{
@@ -3174,30 +4395,31 @@ export function IsometricRoomStage({
             top: `${ROOM_HOTSPOTS.plant.top}%`,
             width: `${ROOM_HOTSPOTS.plant.width}%`,
             height: `${ROOM_HOTSPOTS.plant.height}%`,
-            zIndex: plantZ + 1,
+            zIndex: depthZ(84.67) + 1,
           }}
-        >
-          {!discovered.plant && !decorateMode ? <AmbientGlint x={46} y={32} delayMs={2100} /> : null}
-        </button>
+        />
 
-        {/* Double Food Bowl (tight lower-60% hitbox so empty top 38% passes taps through) */}
-        <div
-          className="pointer-events-none absolute aspect-square"
-          style={{ ...anchorStyle(BOWL_ANCHOR), zIndex: bowlZ }}
-        >
-          <span
-            key={`bowl-${jiggleKeys.bowl ?? 0}`}
-            className={`pointer-events-none block h-full w-full ${jiggleKeys.bowl ? "animate-[mw-jiggle_.4s_ease-out]" : ""}`}
-          >
-            <img
-              src={`/assets/props/bowl-${bowl.state}.png`}
-              alt=""
-              draggable={false}
-              onContextMenu={(e) => e.preventDefault()}
-              className="mw-no-callout pixelated h-full w-full select-none"
-              style={{ WebkitTouchCallout: "none" }}
-            />
+        {/* 1F Split Food Bowl + Hold-to-Pour Ring */}
+        <div className="pointer-events-none absolute aspect-square" style={{ ...anchorStyle(BOWL_ANCHOR), zIndex: depthZ(BOWL_ANCHOR.bottom) }}>
+          <span key={`bowl-${jiggleKeys.bowl ?? 0}`} className={`pointer-events-none block h-full w-full ${jiggleKeys.bowl ? "animate-[mw-jiggle_.4s_ease-out]" : ""}`}>
+            <img src={`/assets/props/bowl-${bowl.state}.png`} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
           </span>
+          {holdPourPct > 0 ? (
+            <svg viewBox="0 0 44 44" className="pointer-events-none absolute -inset-[18%] z-[999] h-[136%] w-[136%] -rotate-90" aria-hidden="true">
+              <circle cx="22" cy="22" r="18" fill="none" stroke="rgba(255,253,245,0.85)" strokeWidth="4" />
+              <circle
+                cx="22"
+                cy="22"
+                r="18"
+                fill="none"
+                stroke="#F4C95D"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeDasharray={`${Math.PI * 36}`}
+                strokeDashoffset={`${Math.PI * 36 * (1 - holdPourPct / 100)}`}
+              />
+            </svg>
+          ) : null}
           <button
             ref={bowlBtnRef}
             type="button"
@@ -3208,12 +4430,8 @@ export function IsometricRoomStage({
             onPointerUp={onBowlPointerUp}
             onPointerCancel={onBowlPointerCancel}
             onClick={onBowlClick}
-            aria-label={
-              isEgg
-                ? "Food bowl waiting for hatching"
-                : `Food bowl (${bowl.state}). Tap to feed or drag out a treat.`
-            }
-            aria-expanded={!isEgg && bowlMenuOpen}
+            aria-label={isStarterEgg ? "Food bowl waiting for hatching" : `Food bowl (${bowl.state}). Hold to pour fast check-in, tap for menu, or drag a treat.`}
+            aria-expanded={!isStarterEgg && bowlMenuOpen}
             className={`absolute cursor-pointer touch-none outline-none focus-visible:rounded-full focus-visible:ring-2 focus-visible:ring-yolk ${
               decorateMode ? "pointer-events-none" : "pointer-events-auto"
             }`}
@@ -3224,15 +4442,12 @@ export function IsometricRoomStage({
               height: `${BOWL_HITBOX_PCT.height}%`,
             }}
           />
-          {!mineFed && !isEgg && !decorateMode ? (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -top-[16%] left-1/2 -translate-x-1/2 animate-[mw-sparkle_1.8s_ease-in-out_infinite] text-[13px] text-yolk [text-shadow:0_0_2px_#fff,0_1px_0_#4a3f35]"
-            >
+          {!mineFed && !isStarterEgg && !decorateMode ? (
+            <span aria-hidden="true" className="pointer-events-none absolute -top-[16%] left-1/2 -translate-x-1/2 animate-[mw-sparkle_1.8s_ease-in-out_infinite] text-[13px] text-yolk [text-shadow:0_0_2px_#fff,0_1px_0_#4a3f35]">
               ✦
             </span>
           ) : null}
-          {!isEgg && !hatching && !decorateMode ? (
+          {!isStarterEgg && !hatching && !decorateMode ? (
             <button
               ref={bowlCarePipsRef}
               type="button"
@@ -3245,29 +4460,14 @@ export function IsometricRoomStage({
                 e.stopPropagation();
                 handleBowlShortTap();
               }}
-              title={`You: ${mineFed ? "Fed" : "Hungry"} · ${otherFirstName}: ${otherFed ? "Fed" : "Waiting"}`}
-              aria-label={`Feeding status: You ${mineFed ? "fed" : "hungry"}, ${otherFirstName} ${otherFed ? "fed" : "waiting"}. Open feed menu.`}
-              className={`absolute top-[99%] left-1/2 flex min-h-[24px] min-w-[36px] -translate-x-1/2 cursor-pointer items-start justify-center pt-[2px] outline-none transition-opacity duration-150 select-none focus-visible:rounded-full focus-visible:ring-2 focus-visible:ring-yolk ${
+              aria-label={`Feeding status: You ${mineFed ? "fed" : "hungry"}, ${otherFirstName} ${otherFed ? "fed" : "waiting"}.`}
+              className={`absolute top-[99%] left-1/2 flex min-h-[24px] min-w-[36px] -translate-x-1/2 cursor-pointer items-start justify-center pt-[2px] outline-none transition-opacity duration-150 select-none ${
                 hideBowlCarePipsNow ? "pointer-events-none opacity-0" : "pointer-events-auto opacity-100"
               }`}
             >
               <span className="inline-flex items-center gap-[4px] rounded-full border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[5px] py-[2.5px] shadow-[0_1.5px_0_var(--color-ink)]">
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-[7px] w-[7px] rounded-full border border-ink ${
-                    mineFed
-                      ? "bg-yolk shadow-[0_0_4px_rgba(244,201,93,0.9)]"
-                      : "bg-[#EAE3D2]"
-                  }`}
-                />
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-[7px] w-[7px] rounded-full border border-ink ${
-                    otherFed
-                      ? "bg-yolk shadow-[0_0_4px_rgba(244,201,93,0.9)]"
-                      : "bg-[#EAE3D2]"
-                  }`}
-                />
+                <span aria-hidden="true" className={`inline-block h-[7px] w-[7px] rounded-full border border-ink ${mineFed ? "bg-yolk" : "bg-[#EAE3D2]"}`} />
+                <span aria-hidden="true" className={`inline-block h-[7px] w-[7px] rounded-full border border-ink ${otherFed ? "bg-yolk" : "bg-[#EAE3D2]"}`} />
               </span>
             </button>
           ) : null}
@@ -3275,50 +4475,50 @@ export function IsometricRoomStage({
 
         {/* Tiny Suitcase (<= 14d left) */}
         {showSuitcase ? (
-          <div
-            className={`absolute aspect-square animate-[mw-pop-in_.5s_ease-out] ${decorateMode ? "pointer-events-none" : ""}`}
-            style={{ ...anchorStyle(SUITCASE_ANCHOR), zIndex: suitcaseZ }}
-          >
+          <div className={`absolute aspect-square animate-[mw-pop-in_.5s_ease-out] ${decorateMode ? "pointer-events-none" : ""}`} style={{ ...anchorStyle(SUITCASE_ANCHOR), zIndex: depthZ(SUITCASE_ANCHOR.bottom) }}>
             <button
-              key={`suitcase-${jiggleKeys.suitcase ?? 0}`}
               type="button"
-              tabIndex={decorateMode ? -1 : 0}
-              onClick={onSuitcaseTap}
+              onClick={() => {
+                bumpJiggle("suitcase");
+                playChirp();
+                spawnRoomHearts("cottage", SUITCASE_ANCHOR.x, SUITCASE_ANCHOR.bottom - 3.8, 3);
+                sayLocal("Packed my tiny scarf! Almost home 🧳");
+              }}
               aria-label="Inspect packed suitcase"
-              className={`h-full w-full cursor-pointer outline-none transition-transform hover:scale-105 ${
-                jiggleKeys.suitcase ? "animate-[mw-jiggle_.45s_ease-out]" : ""
-              }`}
+              className="h-full w-full cursor-pointer outline-none"
             >
-              <img
-                src="/assets/props/suitcase.png"
-                alt="Packed suitcase"
-                draggable={false}
-                onContextMenu={(e) => e.preventDefault()}
-                className="mw-no-callout pixelated h-full w-full select-none"
-                style={{ WebkitTouchCallout: "none" }}
-              />
+              <img src="/assets/props/suitcase.png" alt="Packed suitcase" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
             </button>
           </div>
         ) : null}
 
-        {/* Dragged & tossed treat nuggets (1F Living) */}
-        {dragTreatPct ? (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute aspect-square w-[2.2%] -translate-x-1/2 -translate-y-1/2 rounded-[3px] border-[1.5px] border-ink bg-yolk shadow-[0_2px_0_rgba(74,63,53,.4)]"
-            style={{ left: `${dragTreatPct.x}%`, top: `${dragTreatPct.y}%`, zIndex: 980 }}
-          />
-        ) : null}
-        {tossedTreat ? (
-          <span
-            key={tossedTreat.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute aspect-square w-[2.0%] rounded-[3px] border-[1.5px] border-ink bg-yolk shadow-[0_1px_0_rgba(74,63,53,.35)] animate-[mw-treat-bounce_.4s_ease-out_forwards]"
-            style={{ left: `${tossedTreat.x}%`, top: `${tossedTreat.y}%`, zIndex: Math.max(10, depthZ(tossedTreat.y) - 2) }}
-          />
+        {/* Covered Adoption Basket (when adoption slot open or pending basket waiting!) */}
+        {showAdoptionBasket ? (
+          <div
+            data-adoption-basket="true"
+            className={`absolute aspect-square ${decorateMode ? "pointer-events-none opacity-45" : ""}`}
+            style={{ ...anchorStyle(ADOPTION_BASKET_ANCHOR), zIndex: depthZ(ADOPTION_BASKET_ANCHOR.bottom) }}
+          >
+            <button
+              type="button"
+              onClick={onAdoptionBasketTap}
+              aria-label={pendingAdoptionCanReveal ? "Lift blanket on adoption basket" : "Open adoption basket"}
+              className="group relative h-full w-full cursor-pointer outline-none focus-visible:rounded-xl focus-visible:ring-2 focus-visible:ring-yolk"
+            >
+              <img
+                src="/assets/props/adoption-basket.png"
+                alt="Adoption basket"
+                draggable={false}
+                className="mw-no-callout pixelated h-full w-full animate-[mw-basket-rustle_2.8s_ease-in-out_infinite] select-none"
+              />
+              <span className="pointer-events-none absolute -top-[22%] left-1/2 -translate-x-1/2 rounded-full border-[1.5px] border-ink bg-butter px-1.5 py-0.5 text-[7.5px] leading-none font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)] animate-[mw-hint-pulse_2.2s_ease-in-out_infinite]">
+                {pendingAdoptionCanReveal ? "🎁 Lift blanket!" : house?.pendingAdoption ? "🎁 Waiting…" : "🎁 New friend!"}
+              </span>
+            </button>
+          </div>
         ) : null}
 
-        {/* ==================== 2F ATTIC LOFT ==================== */}
+        {/* 2F Attic Loft Hotspots */}
         <button
           type="button"
           data-portal="memories"
@@ -3329,321 +4529,91 @@ export function IsometricRoomStage({
           }}
           aria-label="Open Memories scrapbook"
           className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${LOFT_HOTSPOTS.desk.left}%`,
-            top: `${LOFT_HOTSPOTS.desk.top}%`,
-            width: `${LOFT_HOTSPOTS.desk.width}%`,
-            height: `${LOFT_HOTSPOTS.desk.height}%`,
-            zIndex: 535,
-          }}
+          style={{ left: `${LOFT_HOTSPOTS.desk.left}%`, top: `${LOFT_HOTSPOTS.desk.top}%`, width: `${LOFT_HOTSPOTS.desk.width}%`, height: `${LOFT_HOTSPOTS.desk.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
-            <>
-              <span
-                data-portal-pill="memories"
-                className="select-none absolute -top-[24%] left-[35%] -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)] opacity-95 transition-opacity group-hover:opacity-100"
-              >
-                📔 Memories
-              </span>
-              {!discovered.loftDesk ? <AmbientGlint x={52} y={48} delayMs={700} /> : null}
-            </>
+            <span data-portal-pill="memories" className="select-none absolute -top-[24%] left-[35%] -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+              📔 Memories
+            </span>
           ) : null}
         </button>
-
         <button
           type="button"
           data-portal="memories-corkboard"
           onClick={() => {
-            markDiscovered("loftDesk");
             playTap();
             onOpenSheet("memories");
           }}
           aria-label="Open Polaroid memories"
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${LOFT_HOTSPOTS.corkboard.left}%`,
-            top: `${LOFT_HOTSPOTS.corkboard.top}%`,
-            width: `${LOFT_HOTSPOTS.corkboard.width}%`,
-            height: `${LOFT_HOTSPOTS.corkboard.height}%`,
-            zIndex: 535,
-          }}
+          style={{ left: `${LOFT_HOTSPOTS.corkboard.left}%`, top: `${LOFT_HOTSPOTS.corkboard.top}%`, width: `${LOFT_HOTSPOTS.corkboard.width}%`, height: `${LOFT_HOTSPOTS.corkboard.height}%`, zIndex: 535 }}
         />
-
         <button
           type="button"
           data-portal="shop"
           onClick={() => {
-            markDiscovered("loftTrunk");
             playTap();
             onOpenSheet("shop");
           }}
           aria-label={`Open Shop and Wardrobe (${couple.starsBalance} shared stars)`}
           className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${LOFT_HOTSPOTS.trunk.left}%`,
-            top: `${LOFT_HOTSPOTS.trunk.top}%`,
-            width: `${LOFT_HOTSPOTS.trunk.width}%`,
-            height: `${LOFT_HOTSPOTS.trunk.height}%`,
-            zIndex: 535,
-          }}
+          style={{ left: `${LOFT_HOTSPOTS.trunk.left}%`, top: `${LOFT_HOTSPOTS.trunk.top}%`, width: `${LOFT_HOTSPOTS.trunk.width}%`, height: `${LOFT_HOTSPOTS.trunk.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
-            <>
-              <span
-                data-portal-pill="shop"
-                className="select-none absolute top-[48%] left-[20%] -translate-x-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)] opacity-95 transition-opacity group-hover:opacity-100"
-              >
-                🛍️ ★ {couple.starsBalance}
-              </span>
-              {!discovered.loftTrunk ? <AmbientGlint x={52} y={48} delayMs={1500} /> : null}
-            </>
+            <span data-portal-pill="shop" className="select-none absolute top-[48%] left-[20%] -translate-x-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)]">
+              🛍️ ★ {couple.starsBalance}
+            </span>
           ) : null}
         </button>
-
         <button
           type="button"
           data-portal="journey"
           onClick={() => {
-            markDiscovered("loftMap");
             playTap();
             onOpenSheet("journey");
           }}
           aria-label="Open Journey, Milestones and Settings"
           className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${LOFT_HOTSPOTS.map.left}%`,
-            top: `${LOFT_HOTSPOTS.map.top}%`,
-            width: `${LOFT_HOTSPOTS.map.width}%`,
-            height: `${LOFT_HOTSPOTS.map.height}%`,
-            zIndex: 535,
-          }}
+          style={{ left: `${LOFT_HOTSPOTS.map.left}%`, top: `${LOFT_HOTSPOTS.map.top}%`, width: `${LOFT_HOTSPOTS.map.width}%`, height: `${LOFT_HOTSPOTS.map.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
-            <>
-              <span
-                data-portal-pill="journey"
-                className="select-none absolute top-[28%] left-[88%] -translate-x-1/2 rounded-full border border-ink bg-sage/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)] opacity-95 transition-opacity group-hover:opacity-100"
-              >
-                🗺️ Journey
-              </span>
-              {!discovered.loftMap ? <AmbientGlint x={50} y={44} delayMs={2300} /> : null}
-            </>
+            <span data-portal-pill="journey" className="select-none absolute top-[28%] left-[88%] -translate-x-1/2 rounded-full border border-ink bg-sage/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+              🗺️ Journey
+            </span>
           ) : null}
         </button>
-
         <button
           type="button"
           onClick={() => {
-            markDiscovered("loftSkylight");
             playChime();
-            spawnStarSparkles(31.5, 46.0);
-            sayLocal("Same stars over Montreal & home tonight ✨");
-            if (isEgg || hatching) return;
-            if (duckRoomRef.current !== "loft") {
-              requestMovePet("loft", {
-                kind: "walk",
-                point: LOFT_POIS.skylight,
-                arriveActivity: "gazing",
-                arriveFacing: "left",
-                targetPoi: "skylight",
-              });
-            } else {
-              commandWalk(LOFT_POIS.skylight, { room: "loft", speed: WALK_SPEED + 2, onArrive: "gazing", arriveFacing: "left", targetPoi: "skylight" }, true);
-            }
+            spawnStarSparkles("cottage", 31.5, 46.0);
+            sayLocal(`Same stars over ${partners.you.cityLabel} & ${partners.partner.cityLabel} tonight ✨`);
           }}
           aria-label="Look through starry skylight"
           className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${LOFT_HOTSPOTS.skylight.left}%`,
-            top: `${LOFT_HOTSPOTS.skylight.top}%`,
-            width: `${LOFT_HOTSPOTS.skylight.width}%`,
-            height: `${LOFT_HOTSPOTS.skylight.height}%`,
-            zIndex: 455,
-          }}
-        >
-          {!discovered.loftSkylight && !decorateMode ? <AmbientGlint x={52} y={42} delayMs={1100} /> : null}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            markDiscovered("loftWindow");
-            playSunbeam();
-            spawnSunMotes(66, 48);
-            const home = partners.partner;
-            const homeTime = formatClock(new Date(), home.timezone);
-            const homeDay = isDaylightTime(homeTime);
-            sayLocal(
-              `${homeDay ? "☀️" : "🌙"} ${home.cityLabel} · ${homeTime} — ${homeDay ? "Golden hour in the loft!" : "Quiet night sky over the loft!"}`,
-            );
-            if (isEgg || hatching) return;
-            if (duckRoomRef.current !== "loft") {
-              requestMovePet("loft", {
-                kind: "walk",
-                point: LOFT_POIS.loftWindow,
-                arriveActivity: "basking",
-                arriveFacing: "right",
-                targetPoi: "loftWindow",
-              });
-            } else {
-              commandWalk(LOFT_POIS.loftWindow, { room: "loft", speed: WALK_SPEED + 2, onArrive: "basking", arriveFacing: "right", targetPoi: "loftWindow" }, true);
-            }
-          }}
-          aria-label="Check sunlit loft window"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${LOFT_HOTSPOTS.window.left}%`,
-            top: `${LOFT_HOTSPOTS.window.top}%`,
-            width: `${LOFT_HOTSPOTS.window.width}%`,
-            height: `${LOFT_HOTSPOTS.window.height}%`,
-            zIndex: 455,
-          }}
+          style={{ left: `${LOFT_HOTSPOTS.skylight.left}%`, top: `${LOFT_HOTSPOTS.skylight.top}%`, width: `${LOFT_HOTSPOTS.skylight.width}%`, height: `${LOFT_HOTSPOTS.skylight.height}%`, zIndex: 455 }}
         />
 
-        {/* Starry skylight twinkling sparkles (2F Loft) */}
-        {starSparkles.map((st) => (
-          <span
-            key={st.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute text-[13px] text-[#FFF7BA] animate-[mw-star-twinkle_1.35s_ease-out_forwards] [text-shadow:0_0_5px_#FFD54F]"
-            style={{ left: `${st.x}%`, top: `${st.y}%`, animationDelay: `${st.delay}ms`, zIndex: 960 }}
-          >
-            ✦
-          </span>
-        ))}
-
-        {/* ==================== 3F CONSERVATORY & POND GARDEN ==================== */}
+        {/* 3F Conservatory Pond Hotspot */}
         <button
           type="button"
           data-garden-pond="true"
           onClick={onPondTap}
-          aria-label={isSwimming ? "Splash with duck in pond" : "Send duck swimming in the pond"}
+          aria-label="Send selected pet swimming in the pond"
           className={`absolute cursor-pointer rounded-[50%] outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${GARDEN_HOTSPOTS.pond.left}%`,
-            top: `${GARDEN_HOTSPOTS.pond.top}%`,
-            width: `${GARDEN_HOTSPOTS.pond.width}%`,
-            height: `${GARDEN_HOTSPOTS.pond.height}%`,
-            zIndex: 335,
-          }}
-        >
-          {!discovered.pond && !decorateMode ? <AmbientGlint x={46} y={48} delayMs={900} /> : null}
-        </button>
-
-        {/* Expanding water ripple rings around swimming duck */}
-        {isSwimming ? (
+          style={{ left: `${GARDEN_HOTSPOTS.pond.left}%`, top: `${GARDEN_HOTSPOTS.pond.top}%`, width: `${GARDEN_HOTSPOTS.pond.width}%`, height: `${GARDEN_HOTSPOTS.pond.height}%`, zIndex: 335 }}
+        />
+        {anyoneSwimming ? (
           <>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute h-[3.8%] w-[14.5%] rounded-[50%] border-2 border-white/85 animate-[mw-water-ripple_1.9s_ease-out_infinite]"
-              style={{
-                left: `${POND_CENTER.x}%`,
-                top: `${POND_CENTER.y + 0.15}%`,
-                transform: "translate(-50%, -50%)",
-                animationFillMode: "both",
-                opacity: 0,
-                zIndex: 350,
-              }}
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute h-[3.8%] w-[14.5%] rounded-[50%] border-2 border-[#C8F3F8]/85 animate-[mw-water-ripple_1.9s_ease-out_infinite]"
-              style={{
-                left: `${POND_CENTER.x}%`,
-                top: `${POND_CENTER.y + 0.15}%`,
-                transform: "translate(-50%, -50%)",
-                animationDelay: "950ms",
-                animationFillMode: "both",
-                opacity: 0,
-                zIndex: 350,
-              }}
-            />
+            <span aria-hidden="true" className="pointer-events-none absolute h-[3.8%] w-[14.5%] rounded-[50%] border-2 border-white/85 animate-[mw-water-ripple_1.9s_ease-out_infinite]" style={{ left: `${POND_CENTER.x}%`, top: `${POND_CENTER.y + 0.15}%`, transform: "translate(-50%, -50%)", zIndex: 350 }} />
+            <span aria-hidden="true" className="pointer-events-none absolute h-[3.8%] w-[14.5%] rounded-[50%] border-2 border-[#C8F3F8]/85 animate-[mw-water-ripple_1.9s_ease-out_infinite]" style={{ left: `${POND_CENTER.x}%`, top: `${POND_CENTER.y + 0.15}%`, transform: "translate(-50%, -50%)", animationDelay: "950ms", zIndex: 350 }} />
           </>
         ) : null}
 
-        {/* Pond water splash droplets */}
-        {splashes.map((sp) => (
-          <span
-            key={sp.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute aspect-square w-[1.25%] rounded-[2px] border border-white/70 bg-[#9AE5F3] animate-[mw-splash-drop_.7s_ease-out_forwards]"
-            style={{
-              left: `${sp.x}%`,
-              top: `${sp.y}%`,
-              zIndex: 960,
-              ["--dx" as string]: `${sp.dx}px`,
-            }}
-          />
-        ))}
-
-        <button
-          type="button"
-          onClick={() => {
-            playRustle();
-            spawnLeavesAt(36, 25);
-            sayLocal("Fresh conservatory breeze & green vines 🌿");
-            if (isEgg || hatching) return;
-            if (duckRoomRef.current !== "garden") {
-              requestMovePet("garden", {
-                kind: "walk",
-                point: GARDEN_POIS.gardenLeftWindow,
-                arriveActivity: "gazing",
-                arriveFacing: "left",
-              });
-            } else {
-              commandWalk(GARDEN_POIS.gardenLeftWindow, { room: "garden", speed: WALK_SPEED + 2, onArrive: "gazing", arriveFacing: "left" }, true);
-            }
-          }}
-          aria-label="Feel conservatory breeze"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${GARDEN_HOTSPOTS.leftWindows.left}%`,
-            top: `${GARDEN_HOTSPOTS.leftWindows.top}%`,
-            width: `${GARDEN_HOTSPOTS.leftWindows.width}%`,
-            height: `${GARDEN_HOTSPOTS.leftWindows.height}%`,
-            zIndex: 200,
-          }}
-        />
-        <button
-          type="button"
-          onClick={() => {
-            playSunbeam();
-            spawnSunMotes(64, 26);
-            sayLocal("Warm sunlit garden morning! ☀️🌿");
-            if (isEgg || hatching) return;
-            if (duckRoomRef.current !== "garden") {
-              requestMovePet("garden", {
-                kind: "walk",
-                point: GARDEN_POIS.gardenRightWindow,
-                arriveActivity: "basking",
-                arriveFacing: "right",
-              });
-            } else {
-              commandWalk(GARDEN_POIS.gardenRightWindow, { room: "garden", speed: WALK_SPEED + 2, onArrive: "basking", arriveFacing: "right" }, true);
-            }
-          }}
-          aria-label="Bask in conservatory sunlight"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
-          style={{
-            left: `${GARDEN_HOTSPOTS.rightWindows.left}%`,
-            top: `${GARDEN_HOTSPOTS.rightWindows.top}%`,
-            width: `${GARDEN_HOTSPOTS.rightWindows.width}%`,
-            height: `${GARDEN_HOTSPOTS.rightWindows.height}%`,
-            zIndex: 200,
-          }}
-        />
-
-        {/* ==================== ALL PLACED FURNITURE & DECOR (UNIFIED DEPTH SORT) ==================== */}
-        {allFurniture.map(({ item, room: fRoom, slotId, kind }) => {
+        {/* West Wing Placed Decor */}
+        {furnitureByWing.cottage.map(({ item, room: fRoom, slotId, kind }) => {
           const anchor = decorItemAnchor(fRoom, slotId, item.itemKey);
-          const zIndex =
-            kind === "rug"
-              ? 420 // strictly below 2F portals (535) AND below 2F duck (min y=53.42 -> z=534)
-              : kind === "wall"
-                ? depthZ(anchor.bottom) - 20
-                : kind === "pond"
-                  ? 354 // right below swimming duck (z=358) & above pond ripples (z=350)
-                  : depthZ(anchor.bottom);
+          const zIndex = kind === "rug" ? 420 : kind === "wall" ? depthZ(anchor.bottom) - 20 : kind === "pond" ? 354 : depthZ(anchor.bottom);
           return (
             <DecorItemView
               key={`${fRoom}:${slotId}:${item.id}`}
@@ -3660,597 +4630,414 @@ export function IsometricRoomStage({
           );
         })}
 
-        {/* ==================== LIVE DECORATE SLOT BADGES (ALL 16 ACROSS 3 FLOORS!) ==================== */}
-        {decorateMode ? (
-          <>
-            {(["garden", "loft", "living"] as const).flatMap((floorId) =>
-              slotsForRoom(floorId)
-                .filter((slot) => slot.kind !== "shelf")
-                .map((slot) => {
-                  const pt = slotCenterPct(floorId, slot.id);
-                  const occupied = placedSlotMaps[floorId].get(slot.id);
-                  return (
-                    <button
-                      key={`${slot.room}:${slot.id}`}
-                      type="button"
-                      data-decor-slot-badge={`${slot.room}:${slot.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        playTap();
-                        onSelectSlot(slot);
-                      }}
-                      aria-label={`${occupied ? `Change ${occupied.name} in` : "Place decor on"} ${ROOMS[floorId].label} ${slot.label}`}
-                      title={occupied ? `${slot.label}: ${occupied.name}` : `Empty: ${slot.label}`}
-                      className={`absolute grid h-[36px] w-[36px] min-h-[36px] min-w-[36px] cursor-pointer place-items-center rounded-[10px] border-2 border-dashed transition-transform active:scale-95 ${
-                        occupied
-                          ? "border-terracotta bg-cream/40 text-ink"
-                          : "border-ink bg-cream/92 text-ink animate-[mw-slot-pulse_1.7s_ease-in-out_infinite]"
-                      }`}
-                      style={{
-                        left: `${pt.x}%`,
-                        top: `${pt.y}%`,
-                        transform: "translate(-50%, -50%)",
-                        zIndex: 1100,
-                      }}
-                    >
-                      {occupied ? (
-                        <span className="absolute -top-2 -right-2 grid h-5 w-5 place-items-center rounded-full border-[1.5px] border-ink bg-butter font-pixel text-[10px] leading-none font-black text-ink shadow-[0_1px_0_var(--color-ink)]">
-                          ✎
-                        </span>
-                      ) : (
-                        <span className="font-pixel text-[14px] leading-none font-black">+</span>
-                      )}
-                    </button>
-                  );
-                }),
-            )}
-            {/* Mini-shelf strip centered over the 1F shelf so all 4 shelf badges are 32×32px with zero overlap */}
-            <div
-              data-shelf-badge-strip="true"
-              className="absolute flex items-center gap-[6px] rounded-[12px] border-[1.5px] border-ink/80 bg-[#FFFDF5]/92 px-1.5 py-1 shadow-[0_2px_0_rgba(74,63,53,0.22)]"
-              style={{
-                left: "44.2%",
-                top: "69.5%",
-                transform: "translate(-50%, -50%)",
-                zIndex: 1110,
-              }}
-            >
-              {slotsForRoom("living")
-                .filter((slot) => slot.kind === "shelf")
-                .map((slot, shelfIdx) => {
-                  const occupied = placedSlotMaps.living.get(slot.id);
-                  return (
-                    <button
-                      key={`${slot.room}:${slot.id}`}
-                      type="button"
-                      data-decor-slot-badge={`${slot.room}:${slot.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        playTap();
-                        onSelectSlot(slot);
-                      }}
-                      aria-label={`${occupied ? `Change ${occupied.name} in` : "Place decor on"} ${ROOMS.living.label} ${slot.label}`}
-                      title={occupied ? `${slot.label}: ${occupied.name}` : `Empty: ${slot.label}`}
-                      className={`relative grid h-[32px] w-[32px] min-h-[32px] min-w-[32px] cursor-pointer place-items-center rounded-[8px] border-2 border-dashed transition-transform active:scale-95 ${
-                        occupied
-                          ? "border-terracotta bg-butter/85 text-ink"
-                          : "border-ink bg-cream text-ink hover:bg-[#FFF5D6]"
-                      }`}
-                    >
-                      <span className="font-pixel text-[11px] leading-none font-black">
-                        {occupied ? "✎" : "+"}
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute right-[2px] bottom-[1px] font-pixel text-[6.5px] leading-none text-ink/55"
-                      >
-                        {shelfIdx + 1}
-                      </span>
-                    </button>
-                  );
-                })}
-            </div>
-          </>
-        ) : null}
-
-        {/* Tap ripple rings */}
-        {ripples.map((r) => (
+        {renderHiddenGifts("cottage")}
+        {renderDecorateBadges("cottage")}
+        {renderWingParticles("cottage")}
+        {embers.map((em) => (
           <span
-            key={r.id}
+            key={em.id}
             aria-hidden="true"
-            className="pointer-events-none absolute h-[2.4%] w-[8.5%] rounded-[50%] border-2 border-yolk bg-butter/30 animate-[mw-ripple_.7s_ease-out_forwards]"
-            style={{ left: `${r.x}%`, top: `${r.y}%`, zIndex: Math.max(200, depthZ(r.y) - 5) }}
+            className="pointer-events-none absolute top-[82%] h-[10px] w-[10px] rounded-[2px] bg-[#FF9E5A] animate-[mw-ember_.85s_ease-out_forwards] shadow-[0_0_4px_#FFD27A]"
+            style={{ left: `${44 + (em.x - 50) * 0.2}%`, zIndex: 960, ["--dx" as string]: `${em.dx}px` }}
           />
         ))}
-
-        {/* Sparkle arrival puff */}
-        {arrivalPuffs.map((p) => (
-          <span
-            key={p.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute flex aspect-square w-[10%] items-center justify-center rounded-full border-2 border-yolk bg-[#FFF9E6]/65 text-[15px] text-yolk animate-[mw-arrival-puff_.65s_ease-out_forwards] [text-shadow:0_0_4px_#fff]"
-            style={{ left: `${p.x}%`, top: `${p.y}%`, zIndex: 980 }}
-          >
-            ✦
-          </span>
-        ))}
-
-        {/* Room hearts */}
-        {roomHearts.map((h) => (
-          <span
-            key={h.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute animate-[mw-heart_1.1s_ease-out_forwards] text-[clamp(12px,3.4vw,15px)] text-terracotta"
-            style={{ left: `${h.x}%`, top: `${h.y}%`, zIndex: 965, ["--drift" as string]: `${h.drift}px` }}
-          >
-            <PixelHeart />
-          </span>
-        ))}
-
-        {/* Falling leaves */}
-        {leaves.map((l) => (
-          <span
-            key={l.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute h-[1.1%] w-[2.4%] rounded-[2px] border border-ink/40 animate-[mw-leaf_1.35s_ease-in-out_forwards]"
-            style={{
-              left: `${l.x}%`,
-              top: `${l.y}%`,
-              backgroundColor: l.color,
-              animationDelay: `${l.delay}ms`,
-              zIndex: 955,
-              ["--dx" as string]: `${l.dx}px`,
-            }}
-          />
-        ))}
-
-        {/* Steam wisps */}
-        {steams.map((s) => (
-          <span
-            key={s.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute h-[0.95%] w-[1.2%] rounded-full bg-cream/90 animate-[mw-steam_1.05s_ease-out_forwards]"
-            style={{
-              left: `${s.x}%`,
-              top: `${s.y}%`,
-              animationDelay: `${s.delay}ms`,
-              zIndex: 958,
-              ["--dx" as string]: `${s.dx}px`,
-            }}
-          />
-        ))}
-
-        {/* Sunlit dust motes */}
-        {sunMotes.map((m) => (
-          <span
-            key={m.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute aspect-square w-[1.0%] rounded-[1px] bg-[#FFF5B2] animate-[mw-mote_2s_ease-out_forwards] shadow-[0_0_4px_#FFE878]"
-            style={{
-              left: `${m.x}%`,
-              top: `${m.y}%`,
-              animationDelay: `${m.delay}ms`,
-              zIndex: 950,
-              ["--dx" as string]: `${m.dx}px`,
-              ["--dy" as string]: `${m.dy}px`,
-            }}
-          />
-        ))}
-
-        {/* Footstep dust puffs */}
-        {dust.map((d) => (
-          <span
-            key={d.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute h-[0.8%] w-[1.8%] rounded-[2px] bg-[#E8D5B5] animate-[mw-dust_.5s_ease-out_forwards]"
-            style={{
-              left: `${d.x}%`,
-              top: `${d.y}%`,
-              zIndex: Math.max(10, depthZ(d.y) - 2),
-              ["--dx" as string]: `${d.dx}px`,
-            }}
-          />
-        ))}
-
-        {/* Zoomies sparkle trail */}
-        {zoomSparkles.map((s) => (
-          <span
-            key={s.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute text-[11px] text-yolk animate-[mw-zoom-sparkle_.5s_ease-out_forwards] [text-shadow:0_0_2px_#fff]"
-            style={{ left: `${s.x}%`, top: `${s.y}%`, zIndex: Math.max(10, depthZ(s.y) - 2) }}
-          >
-            ✦
-          </span>
-        ))}
-
-        {/* Flying pixel kibble crumbs */}
-        {crumbs.map((c) => (
-          <span
-            key={c.id}
-            aria-hidden="true"
-            className="pointer-events-none absolute aspect-square w-[0.95%] rounded-[1px] border border-ink/35 animate-[mw-crumb_.62s_ease-out_forwards]"
-            style={{
-              left: `${c.x}%`,
-              top: `${c.y}%`,
-              backgroundColor: c.color,
-              zIndex: 960,
-              ["--dx" as string]: `${c.dx}px`,
-            }}
-          />
-        ))}
-
-        {/* ==================== ONE LIVING DUCK / EGG (WALKS & CLIMBS ACROSS ALL 3 FLOORS!) ==================== */}
-        <div
-          ref={duckOuterRef}
-          data-duck-root="true"
-          data-duck-room={effectiveDuckRoom}
-          data-duck-climbing={isClimbing ? "true" : "false"}
-          className="pointer-events-none absolute aspect-square transition-opacity duration-200"
-          style={{ ...anchorStyle(initialDuck), zIndex: duckZ }}
-        >
-          {!isNapping && !isSwimming ? (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute bottom-[1%] left-1/2 h-[9%] w-[52%] rounded-[50%] bg-ink/15 transition-transform duration-150"
-              style={{ transform: `translateX(-50%) scale(${isWalking || isZooming || isClimbing ? 0.9 : 1})` }}
-            />
-          ) : null}
-
-          <span
-            key={`hop-${hopKey}-${hatching ? "h" : "n"}`}
-            className={`pointer-events-none absolute inset-0 block origin-bottom ${duckMotionClass}`}
-            style={
-              isNapping
-                ? reducedMotion
-                  ? { transform: "translateY(15%) scale(0.92, 0.80)", clipPath: "inset(0 0 22% 0)" }
-                  : { clipPath: "inset(0 0 22% 0)" }
-                : isSwimming
-                  ? { clipPath: "inset(0 0 22% 0)" }
-                  : undefined
-            }
-          >
-            <span
-              className={`absolute inset-0 block ${
-                couple.isRadiant && !isEgg ? "animate-[mw-glow_2.4s_ease-in-out_infinite]" : ""
-              }`}
-              style={{ transform: flipStyle }}
-            >
-              <img
-                src={duckSprite(stage, pose, hatching)}
-                alt=""
-                draggable={false}
-                onContextMenu={(e) => e.preventDefault()}
-                className={`mw-no-callout pixelated absolute inset-0 h-full w-full select-none ${
-                  sleepy && petMood === "hibernating" ? "saturate-[.75]" : ""
-                }`}
-                style={{ WebkitTouchCallout: "none" }}
-              />
-              {sleepEyes && !happy ? <SleepEyelids spec={sleepEyes} /> : null}
-              {!isEgg && !hatching
-                ? hats.map(({ item, kind }) => {
-                    const style = kind ? hatStyle(stage, pose, kind) : null;
-                    if (!style) return null;
-                    return (
-                      <img
-                        key={item.id}
-                        src={item.assetPath}
-                        alt=""
-                        draggable={false}
-                        onContextMenu={(e) => e.preventDefault()}
-                        className="mw-no-callout pixelated absolute aspect-square select-none"
-                        style={{ ...style, WebkitTouchCallout: "none" }}
-                      />
-                    );
-                  })
-                : null}
-            </span>
-          </span>
-
-          {/* Tight body-only hit button */}
-          <button
-            type="button"
-            data-duck-hitbox="true"
-            tabIndex={decorateMode ? -1 : 0}
-            onPointerDown={onDuckPointerDown}
-            onPointerMove={onDuckPointerMove}
-            onPointerUp={onDuckPointerUp}
-            onPointerCancel={onDuckPointerCancel}
-            onClick={onDuckClick}
-            aria-label={isEgg ? "Tap or rub the egg" : `Pet, rub, or double-tap ${petName}`}
-            className={`absolute cursor-pointer touch-none outline-none focus-visible:rounded-full focus-visible:ring-2 focus-visible:ring-yolk ${
-              decorateMode ? "pointer-events-none" : "pointer-events-auto"
-            }`}
-            style={{
-              left: `${hitboxLeftPct}%`,
-              top: `${hitbox.top}%`,
-              width: `${hitbox.width}%`,
-              height: `${hitbox.height}%`,
-            }}
-          />
-
-          {couple.isRadiant && !isEgg ? <RadiantSparkles /> : null}
-          {sleepy ? (
-            <Zzz
-              leftPct={motionUi.facing === "right" ? 100 - duckHead.x : duckHead.x}
-              topPct={Math.max(0, duckHead.y - (isNapping ? 10 : 18))}
-            />
-          ) : null}
-
-          {embers.map((em) => (
-            <span
-              key={em.id}
-              aria-hidden="true"
-              className="pointer-events-none absolute top-[22%] h-[10px] w-[10px] rounded-[2px] bg-[#FF9E5A] animate-[mw-ember_.85s_ease-out_forwards] shadow-[0_0_4px_#FFD27A]"
-              style={{ left: `${em.x}%`, ["--dx" as string]: `${em.dx}px` }}
-            />
-          ))}
-
-          {hearts.map((h) => (
-            <span
-              key={h.id}
-              aria-hidden="true"
-              className="pointer-events-none absolute animate-[mw-heart_1.1s_ease-out_forwards] text-[clamp(12px,3.6vw,16px)] text-terracotta"
-              style={{ left: `${h.x}%`, top: `${h.y}%`, ["--drift" as string]: `${h.drift}px` }}
-            >
-              <PixelHeart />
-            </span>
-          ))}
-
-          {pops.map((p, i) => (
-            <span
-              key={p.id}
-              aria-hidden="true"
-              className={`pointer-events-none absolute left-1/2 animate-[mw-float-up_1.4s_ease-out_forwards] font-pixel text-[12px] whitespace-nowrap [text-shadow:1px_1px_0_#FFF9E6,-1px_-1px_0_#FFF9E6,1px_-1px_0_#FFF9E6,-1px_1px_0_#FFF9E6] ${
-                p.tone === "star" ? "text-[#C99A1E]" : p.tone === "level" ? "text-sage-deep" : "text-[#D97830]"
-              }`}
-              style={{ top: `${2 - i * 12}%`, animationDelay: `${i * 150}ms` }}
-            >
-              {p.text}
-            </span>
-          ))}
-        </div>
+        {renderWingPets("cottage")}
       </div>
 
-      {/* Top-level Diegetic Duck EXP Plate (zIndex 1035 — never occluded behind foreground furniture!) */}
-      {showExpPlate ? (
-        <button
-          ref={expPlateRef}
-          type="button"
-          data-duck-exp-plate="true"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            if (expPlateResetTimerRef.current) {
-              clearTimeout(expPlateResetTimerRef.current);
-              expPlateResetTimerRef.current = null;
-            }
-            expPlatePointerDownRef.current = true;
-          }}
-          onPointerCancel={(e) => {
-            e.stopPropagation();
-            if (expPlateResetTimerRef.current) {
-              clearTimeout(expPlateResetTimerRef.current);
-              expPlateResetTimerRef.current = null;
-            }
-            expPlatePointerDownRef.current = false;
-          }}
-          onPointerUp={(e) => {
-            e.stopPropagation();
-            if (expPlateResetTimerRef.current) clearTimeout(expPlateResetTimerRef.current);
-            expPlateResetTimerRef.current = setTimeout(() => {
-              expPlatePointerDownRef.current = false;
-              expPlateResetTimerRef.current = null;
-            }, 500);
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (expPlateResetTimerRef.current) {
-              clearTimeout(expPlateResetTimerRef.current);
-              expPlateResetTimerRef.current = null;
-            }
-            const hadPointerDown = expPlatePointerDownRef.current;
-            expPlatePointerDownRef.current = false;
-            const pointerType =
-              "pointerType" in e.nativeEvent ? (e.nativeEvent as PointerEvent).pointerType : "";
-            const isPointerClick = e.detail > 0 || Boolean(pointerType);
-            if (isPointerClick && !hadPointerDown) return;
-            setBowlMenuOpen(false);
-            playTap();
-            onOpenSheet("pet");
-          }}
-          aria-label={`${petName}, level ${couple.petLevel}, ${couple.petExp} of ${couple.expForNextLevel} EXP. Open pet status.`}
-          className="pointer-events-auto absolute flex min-h-[24px] cursor-pointer items-start justify-center pt-[2px] outline-none select-none focus-visible:rounded-[8px] focus-visible:ring-2 focus-visible:ring-yolk"
-          style={{ left: "10px", top: "10px", zIndex: 1035 }}
-        >
-          <span
-            key={`exp-${expPulseKey}`}
-            className={`inline-flex items-center gap-[4px] rounded-[7px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[5px] py-[2px] shadow-[0_1.5px_0_var(--color-ink)] ${
-              expPulseKey > 0 ? "animate-[mw-exp-shimmer_.9s_ease-out] motion-reduce:animate-none" : ""
-            }`}
-          >
-            <span className="text-[7.5px] leading-none font-black whitespace-nowrap text-ink tabular-nums">
-              {couple.isRadiant ? "👑" : ""}Lv.{couple.petLevel}
-            </span>
-            <span
-              role="progressbar"
-              aria-label="EXP"
-              aria-valuemin={0}
-              aria-valuemax={couple.expForNextLevel}
-              aria-valuenow={couple.petExp}
-              className="relative h-[6px] w-[42px] overflow-hidden rounded-[3px] border border-ink bg-[#E8EEDB]"
-            >
-              <span
-                className="block h-full bg-[linear-gradient(90deg,#8BB985,#F4C95D)] transition-[width] duration-500 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none"
-                style={{ width: `${expPct}%` }}
-              />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(90deg,transparent_0_6px,rgba(74,63,53,.14)_6px_7px)]"
-              />
-            </span>
-          </span>
-        </button>
-      ) : null}
-
-      {/* Diegetic bowl feed menu (anchored cleanly above the 1F bowl, horizontally clamped inside viewport) */}
-      {bowlMenuOpen && !isEgg && !decorateMode ? (
+      {/* Diegetic 5-button 1F Bowl Feed Menu */}
+      {bowlMenuOpen && !isStarterEgg && !decorateMode ? (
         <div
           ref={bowlMenuRef}
           role="group"
-          aria-label="Feed your duck"
+          aria-label="Feed your companions"
           data-bowl-menu="true"
-          className="absolute w-[min(204px,58%)] animate-[mw-pop-in_.18s_ease-out]"
-          style={{
-            left: `${bowlMenuPos.leftPx}px`,
-            bottom: `${bowlMenuPos.bottomPx}px`,
-            zIndex: 1080,
-          }}
+          className="absolute w-[min(208px,62%)] animate-[mw-pop-in_.18s_ease-out]"
+          style={{ left: `${bowlMenuPos.leftPx}px`, bottom: `${bowlMenuPos.bottomPx}px`, zIndex: 1080 }}
         >
           <div className="relative flex flex-col gap-1.5 rounded-[12px] border-2 border-ink bg-[#FFFDF5] p-2 shadow-[0_3px_0_var(--color-ink)]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-pixel text-[9px] text-ink/65 uppercase">Feed</span>
+              <span className="font-pixel text-[9px] text-ink/65 uppercase">Feed &amp; Care</span>
               <button
                 type="button"
                 aria-label="Close feed menu"
                 onClick={() => setBowlMenuOpen(false)}
-                className="grid h-8 w-8 min-h-[32px] min-w-[32px] place-items-center rounded-[7px] border-[1.5px] border-ink bg-sage-mist text-[12px] font-black leading-none text-ink active:translate-y-[1px]"
+                className="grid h-7 w-7 place-items-center rounded-[7px] border-[1.5px] border-ink bg-sage-mist text-[11px] font-black text-ink"
               >
                 ✕
               </button>
             </div>
-            <p
-              data-bowl-menu-care="true"
-              className="truncate rounded-[7px] border border-ink/25 bg-[#F4F7EF] px-2 py-1 text-[9.5px] leading-tight font-bold text-[#6B5D4F]"
-            >
+            <p className="truncate rounded-[7px] border border-ink/25 bg-[#F4F7EF] px-2 py-1 text-[9.5px] font-bold text-[#6B5D4F]">
               You: {mineFed ? "Fed 🌾" : "Hungry ○"} · {otherFirstName}: {otherFed ? "Fed 🌾" : "Waiting ○"}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setBowlMenuOpen(false);
-                playTap();
-                onAction("checkin");
-              }}
-              className="flex min-h-[32px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-butter px-2.5 py-1.5 text-[11px] font-extrabold whitespace-nowrap text-ink transition active:translate-y-[1px]"
-            >
+            <button type="button" onClick={() => { setBowlMenuOpen(false); playTap(); onAction("checkin"); }} className="flex min-h-[30px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-butter px-2.5 py-1 text-[11px] font-extrabold text-ink">
               <span aria-hidden="true">☀️</span> Check-in
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setBowlMenuOpen(false);
-                playTap();
-                onAction("photo");
-              }}
-              className="flex min-h-[32px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-cream px-2.5 py-1.5 text-[11px] font-extrabold whitespace-nowrap text-ink transition hover:bg-[#FFF5D6] active:translate-y-[1px]"
-            >
+            <button type="button" onClick={() => { setBowlMenuOpen(false); playTap(); onAction("photo"); }} className="flex min-h-[30px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-cream px-2.5 py-1 text-[11px] font-extrabold text-ink hover:bg-[#FFF5D6]">
               <span aria-hidden="true">📸</span> Photo
             </button>
+            <button type="button" onClick={() => { setBowlMenuOpen(false); playTap(); onAction("moment"); }} className="flex min-h-[30px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-cream px-2.5 py-1 text-[11px] font-extrabold text-ink hover:bg-[#FFF5D6]">
+              <span aria-hidden="true">🎬</span> Moment
+            </button>
+            <button type="button" onClick={() => { setBowlMenuOpen(false); playTap(); onOpenSheet("pantry"); }} className="flex min-h-[30px] items-center justify-between gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-sage/55 px-2.5 py-1 text-[11px] font-extrabold text-ink">
+              <span className="flex items-center gap-1.5"><span aria-hidden="true">🧺</span> Pantry &amp; Feast</span>
+              {pantryTreats.length > 0 ? <span className="rounded-full border border-ink bg-butter px-1.5 text-[9px] tabular-nums">{pantryTreats.length}</span> : null}
+            </button>
+            <button type="button" onClick={() => { setBowlMenuOpen(false); playTap(); onHideGiftAt?.("living", "shelf"); onOpenSheet("gifts"); }} className="flex min-h-[30px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-[#FFF5D6] px-2.5 py-1 text-[11px] font-extrabold text-ink">
+              <span aria-hidden="true">🎁</span> Hide a Gift
+            </button>
+            <span aria-hidden="true" className="absolute -bottom-[6px] h-2.5 w-2.5 -translate-x-1/2 rotate-45 border-r-2 border-b-2 border-ink bg-[#FFFDF5]" style={{ left: `${bowlMenuPos.tailLeftPx}px` }} />
+          </div>
+        </div>
+      ) : null}
+
+      {renderSelectedOverlay("cottage")}
+    </div>
+  );
+
+  // -------------------- East Wing Panel (`annex`) --------------------
+  const feastTray = house?.feastTray ?? null;
+  const annexPanel = (
+    <div
+      ref={(el) => {
+        wingWrapRefs.current.annex = el;
+      }}
+      data-wing-panel="annex"
+      aria-hidden={!sideBySide && activeWing !== "annex"}
+      onContextMenu={(e) => e.preventDefault()}
+      className="mw-no-callout relative isolate z-0 w-full shrink-0 overflow-clip select-none"
+      style={{
+        aspectRatio: `100 / ${COTTAGE_ZOOM.containerAspectPct}`,
+        background: ROOM_BACKDROP,
+        WebkitTouchCallout: "none",
+      }}
+    >
+      {renderFloorMarkers("annex")}
+      {renderEdgePortals("annex")}
+
+      <div
+        ref={(el) => {
+          wingPlaneRefs.current.annex = el;
+        }}
+        onPointerDown={onWingPointerDown("annex")}
+        onPointerMove={onWingPointerMove("annex")}
+        onPointerUp={onWingPointerUp("annex")}
+        onPointerCancel={onWingPointerCancel}
+        onContextMenu={(e) => e.preventDefault()}
+        data-floor-layer="true"
+        className="mw-no-callout absolute cursor-pointer touch-manipulation select-none"
+        style={{
+          left: `${COTTAGE_ZOOM.leftPct}%`,
+          top: `${COTTAGE_ZOOM.topOffsetPct}%`,
+          width: `${COTTAGE_ZOOM.widthPct}%`,
+          aspectRatio: "756 / 1344",
+          WebkitTouchCallout: "none",
+        }}
+      >
+        <img
+          src={ANNEX_IMAGE}
+          alt="East Wing: Stargazing Roof Deck, Pantry Kitchen, and Sunny Courtyard"
+          draggable={false}
+          onContextMenu={(e) => e.preventDefault()}
+          data-floor-layer="true"
+          className="mw-no-callout pixelated pointer-events-auto absolute inset-0 h-full w-full select-none"
+          style={{ WebkitTouchCallout: "none" }}
+        />
+
+        {ANNEX_FLOOR_ORDER.map((fm) => (
+          <div
+            key={`band-${fm.id}`}
+            data-floor-id={fm.id}
+            aria-label={ROOMS[fm.id].label}
+            className="pointer-events-none absolute inset-x-0"
+            style={{ top: `${FLOOR_BANDS[fm.id].yMin}%`, height: `${FLOOR_BANDS[fm.id].yMax - FLOOR_BANDS[fm.id].yMin}%` }}
+          />
+        ))}
+
+        {/* 3F Observatory: Brass Telescope -> Chapters / Journey */}
+        <button
+          type="button"
+          data-annex-hotspot="telescope"
+          onClick={() => {
+            playChime();
+            spawnStarSparkles("annex", 48, 26.5);
+            onOpenSheet("journey");
+          }}
+          aria-label="Look through brass telescope to open Chapters and Journey"
+          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.telescope.left}%`,
+            top: `${ANNEX_HOTSPOTS.telescope.top}%`,
+            width: `${ANNEX_HOTSPOTS.telescope.width}%`,
+            height: `${ANNEX_HOTSPOTS.telescope.height}%`,
+            zIndex: 310,
+          }}
+        >
+          {!decorateMode ? (
+            <>
+              <span aria-hidden="true" className="pointer-events-none absolute top-[18%] left-[32%] text-[12px] text-[#FFF7C2] animate-[mw-ambient-glint_3.2s_ease-in-out_infinite] [text-shadow:0_0_5px_#FFE082]">
+                ✦
+              </span>
+              <span className="select-none absolute -top-[18%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[8px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+                🔭 Chapters
+              </span>
+            </>
+          ) : null}
+        </button>
+
+        {/* 3F Skybridge Opening -> 3F Conservatory */}
+        <button
+          type="button"
+          data-portal="skybridge"
+          onClick={() => onWingPortalTap("observatory", "garden")}
+          aria-label="Cross skybridge back to 3F Conservatory"
+          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.skybridge.left}%`,
+            top: `${ANNEX_HOTSPOTS.skybridge.top}%`,
+            width: `${ANNEX_HOTSPOTS.skybridge.width}%`,
+            height: `${ANNEX_HOTSPOTS.skybridge.height}%`,
+            zIndex: 310,
+          }}
+        />
+
+        {/* 2F Pantry Kitchen: Counter & Teapot -> Pantry & Feast Sheet */}
+        <button
+          type="button"
+          data-annex-hotspot="pantry"
+          onClick={() => {
+            playBasketRustle();
+            spawnSteam("annex", 43.5, 49.5);
+            onOpenSheet("pantry");
+          }}
+          aria-label={`Open Pantry and Feast (${pantryTreats.length} treats)`}
+          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.kitchenCounter.left}%`,
+            top: `${ANNEX_HOTSPOTS.kitchenCounter.top}%`,
+            width: `${ANNEX_HOTSPOTS.kitchenCounter.width}%`,
+            height: `${ANNEX_HOTSPOTS.kitchenCounter.height}%`,
+            zIndex: 530,
+          }}
+        >
+          {!decorateMode ? (
+            <span className="select-none absolute -top-[20%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[8px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)]">
+              🧺 Pantry{pantryTreats.length > 0 ? ` (${pantryTreats.length})` : ""}
+            </span>
+          ) : null}
+        </button>
+
+        {/* 2F Arched Doorway -> 2F Loft */}
+        <button
+          type="button"
+          data-portal="kitchen-door"
+          onClick={() => onWingPortalTap("kitchen", "loft")}
+          aria-label="Walk back to 2F Loft"
+          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.kitchenDoor.left}%`,
+            top: `${ANNEX_HOTSPOTS.kitchenDoor.top}%`,
+            width: `${ANNEX_HOTSPOTS.kitchenDoor.width}%`,
+            height: `${ANNEX_HOTSPOTS.kitchenDoor.height}%`,
+            zIndex: 530,
+          }}
+        />
+
+        {/* 2F Sunlit Herb Window */}
+        <button
+          type="button"
+          onClick={() => {
+            playSunbeam();
+            spawnSunMotes("annex", 66, 49);
+            sayLocal("Warm kitchen breeze & herbs on the sill! 🌿");
+          }}
+          aria-label="Check sunlit kitchen window"
+          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.kitchenWindow.left}%`,
+            top: `${ANNEX_HOTSPOTS.kitchenWindow.top}%`,
+            width: `${ANNEX_HOTSPOTS.kitchenWindow.width}%`,
+            height: `${ANNEX_HOTSPOTS.kitchenWindow.height}%`,
+            zIndex: 470,
+          }}
+        />
+
+        {/* 1F Courtyard: Pixel Mailbox -> Memories / Mail */}
+        <button
+          type="button"
+          data-annex-hotspot="mailbox"
+          onClick={() => {
+            playTap();
+            onOpenSheet("memories");
+          }}
+          aria-label="Open mailbox and memories"
+          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.mailbox.left}%`,
+            top: `${ANNEX_HOTSPOTS.mailbox.top}%`,
+            width: `${ANNEX_HOTSPOTS.mailbox.width}%`,
+            height: `${ANNEX_HOTSPOTS.mailbox.height}%`,
+            zIndex: 820,
+          }}
+        >
+          {!decorateMode && latestPartnerNote ? (
+            <span className="absolute -top-[16%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-terracotta px-1 py-0.5 text-[7px] leading-none font-black whitespace-nowrap text-cream shadow-[0_1px_0_var(--color-ink)]">
+              💌 Mail
+            </span>
+          ) : null}
+        </button>
+
+        {/* 1F Courtyard: Arched Wooden Gate -> 1F Living */}
+        <button
+          type="button"
+          data-portal="courtyard-gate"
+          onClick={() => onWingPortalTap("courtyard", "living")}
+          aria-label="Open wooden gate back to 1F Living"
+          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.gate.left}%`,
+            top: `${ANNEX_HOTSPOTS.gate.top}%`,
+            width: `${ANNEX_HOTSPOTS.gate.width}%`,
+            height: `${ANNEX_HOTSPOTS.gate.height}%`,
+            zIndex: 760,
+          }}
+        />
+
+        {/* 1F Courtyard: Cozy Doghouse */}
+        <button
+          type="button"
+          data-annex-hotspot="doghouse"
+          onClick={() => {
+            const corgi = allPets.find((p) => p.species === "corgi");
+            if (corgi) {
+              playPetVoice("corgi");
+              selectPet(corgi.id);
+              spawnPetHearts(corgi.id, 3);
+              triggerPetHappy(corgi.id, 1300);
+            } else {
+              playTap();
+            }
+            spawnRoomHearts("annex", 50, 76, 2);
+            sayLocal("Cozy doghouse! Want to tuck a secret gift inside? 🎁", {
+              kind: "gifts",
+              label: "Hide a Gift 🎁",
+              room: "courtyard",
+              hotspotKey: "doghouse",
+            });
+          }}
+          aria-label="Inspect cozy doghouse"
+          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          style={{
+            left: `${ANNEX_HOTSPOTS.doghouse.left}%`,
+            top: `${ANNEX_HOTSPOTS.doghouse.top}%`,
+            width: `${ANNEX_HOTSPOTS.doghouse.width}%`,
+            height: `${ANNEX_HOTSPOTS.doghouse.height}%`,
+            zIndex: 760,
+          }}
+        />
+
+        {/* 1F Courtyard: Picnic Lawn / Feast Tray */}
+        {feastTray ? (
+          <div
+            data-feast-tray="true"
+            className={`absolute aspect-square ${decorateMode ? "pointer-events-none opacity-45" : ""}`}
+            style={{ ...anchorStyle(FEAST_TRAY_ANCHOR), zIndex: depthZ(FEAST_TRAY_ANCHOR.bottom) - 1 }}
+          >
             <button
               type="button"
               onClick={() => {
-                setBowlMenuOpen(false);
-                playTap();
-                onAction("moment");
+                playBasketRustle();
+                onOpenSheet("pantry");
               }}
-              className="flex min-h-[32px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-cream px-2.5 py-1.5 text-[11px] font-extrabold whitespace-nowrap text-ink transition hover:bg-[#FFF5D6] active:translate-y-[1px]"
+              aria-label={feastTray.completedAt ? "Replay completed feast" : "Join waiting pantry feast"}
+              className="relative h-full w-full cursor-pointer outline-none focus-visible:rounded-xl focus-visible:ring-2 focus-visible:ring-yolk"
             >
-              <span aria-hidden="true">🎬</span> Moment
+              <img
+                src="/assets/props/feast-tray.png"
+                alt="Feast tray"
+                draggable={false}
+                className="mw-no-callout pixelated h-full w-full animate-[mw-bob_2.8s_ease-in-out_infinite] select-none"
+              />
+              <span className="pointer-events-none absolute -top-[20%] left-1/2 -translate-x-1/2 rounded-full border-[1.5px] border-ink bg-butter px-1.5 py-0.5 text-[7.5px] leading-none font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+                {feastTray.completedAt ? "🎉 Feast!" : feastTray.placedBySlug === currentPartner.slug ? "🧺 Waiting…" : "🧺 Join feast!"}
+              </span>
             </button>
-            <span
-              aria-hidden="true"
-              className="absolute -bottom-[6px] h-2.5 w-2.5 -translate-x-1/2 rotate-45 border-r-2 border-b-2 border-ink bg-[#FFFDF5]"
-              style={{ left: `${bowlMenuPos.tailLeftPx}px` }}
-            />
           </div>
-        </div>
-      ) : null}
+        ) : (
+          <button
+            type="button"
+            data-annex-hotspot="picnic-lawn"
+            onClick={() => {
+              playTap();
+              onOpenSheet("pantry");
+            }}
+            aria-label="Open Pantry Feast on the picnic lawn"
+            className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+            style={{
+              left: `${ANNEX_HOTSPOTS.picnicLawn.left}%`,
+              top: `${ANNEX_HOTSPOTS.picnicLawn.top}%`,
+              width: `${ANNEX_HOTSPOTS.picnicLawn.width}%`,
+              height: `${ANNEX_HOTSPOTS.picnicLawn.height}%`,
+              zIndex: 430,
+            }}
+          />
+        )}
 
-      {/* Floating duck speech bubble (follows duck across 1F, 2F, 3F & stairs, avoids all 1F badges!) */}
-      {!decorateMode ? (
-        <div
-          ref={bubbleRef}
-          key={bubbleKey}
-          aria-live="polite"
-          data-duck-bubble="true"
-          className={`absolute z-[1040] max-w-[min(210px,56%)] animate-[mw-fade-in_.2s_ease-out] ${
-            bubbleCta ? "pointer-events-auto" : "pointer-events-none"
-          }`}
-          style={{ left: "10px", top: "10px" }}
-        >
-          <div className="relative flex flex-col items-center gap-1 rounded-[9px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-2 py-[3px] text-center text-[9.5px] leading-tight font-bold text-ink shadow-[0_2px_0_rgba(74,63,53,0.2)]">
-            <span className="line-clamp-2 break-words">{bubbleText}</span>
-            {bubbleCta === "shop" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setTransientVisible(false);
-                  playTap();
-                  onOpenSheet("shop");
-                }}
-                className="rounded-full border-[1.5px] border-ink bg-butter px-2.5 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)] active:translate-y-[1px]"
-              >
-                Shop &amp; Wardrobe 🛍️
-              </button>
-            ) : bubbleCta === "decorate" ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTransientVisible(false);
-                    playTap();
-                    onToggleDecorate(true);
-                  }}
-                  className="rounded-full border-[1.5px] border-ink bg-butter px-2.5 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)] active:translate-y-[1px]"
-                >
-                  Decorate 🪄
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTransientVisible(false);
-                    playTap();
-                    onOpenSheet("shop");
-                  }}
-                  className="rounded-full border-[1.5px] border-ink bg-cream px-2 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)] active:translate-y-[1px]"
-                >
-                  Shop 🛍️
-                </button>
-              </div>
-            ) : bubbleCta === "journey" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setTransientVisible(false);
-                  playTap();
-                  onOpenSheet("journey");
-                }}
-                className="rounded-full border-[1.5px] border-ink bg-sage px-2.5 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)] active:translate-y-[1px]"
-              >
-                Journey &amp; Settings 🗺️
-              </button>
-            ) : null}
-            <span
-              ref={bubbleTailRef}
-              aria-hidden="true"
-              className="absolute -bottom-[5px] left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-solid border-ink bg-[#FFFDF5]"
-              style={{ borderTopWidth: "0px", borderLeftWidth: "0px", borderRightWidth: "1.5px", borderBottomWidth: "1.5px" }}
+        {/* East Wing Placed Decor */}
+        {furnitureByWing.annex.map(({ item, room: fRoom, slotId, kind }) => {
+          const anchor = decorItemAnchor(fRoom, slotId, item.itemKey);
+          const zIndex = kind === "rug" ? 420 : kind === "wall" ? depthZ(anchor.bottom) - 20 : depthZ(anchor.bottom);
+          return (
+            <DecorItemView
+              key={`${fRoom}:${slotId}:${item.id}`}
+              item={item}
+              room={fRoom}
+              slotId={slotId}
+              slotKind={kind}
+              zIndex={zIndex}
+              jiggleKey={jiggleKeys[`decor-${item.id}`] ?? 0}
+              toggles={decorToggles}
+              decorateMode={decorateMode}
+              onTap={onDecorTap}
             />
-          </div>
-        </div>
-      ) : null}
+          );
+        })}
 
-      {activeConfettiKey > 0 ? (
-        <div
-          className="pointer-events-none absolute inset-x-0 z-[1060]"
-          style={{
-            top: `${cottageYToWrapperPct(FLOOR_BANDS[effectiveDuckRoom].yMin)}%`,
-            height: `${cottageYToWrapperPct(FLOOR_BANDS[effectiveDuckRoom].yMax) - cottageYToWrapperPct(FLOOR_BANDS[effectiveDuckRoom].yMin)}%`,
-          }}
-        >
-          <ConfettiBurst key={activeConfettiKey} originY="45%" />
+        {renderHiddenGifts("annex")}
+        {renderDecorateBadges("annex")}
+        {renderWingParticles("annex")}
+        {renderWingPets("annex")}
+      </div>
+
+      {renderSelectedOverlay("annex")}
+    </div>
+  );
+
+  return (
+    <div className="relative w-full overflow-x-clip">
+      {/* Local scoped keyframes for live weather, gifts, basket rustle */}
+      <style>{`
+@keyframes mw-rain-drop { 0% { opacity: 0; transform: translate(0, -10px) } 20% { opacity: .85 } 100% { opacity: 0; transform: translate(-8px, 110px) } }
+@keyframes mw-mist-drift { 0%,100% { transform: translateX(-6%); opacity: .35 } 50% { transform: translateX(6%); opacity: .55 } }
+@keyframes mw-gift-wiggle { 0%,72%,100% { transform: translate(-50%, -50%) rotate(0deg) scale(1) } 78% { transform: translate(-50%, -50%) rotate(-10deg) scale(1.08) } 84% { transform: translate(-50%, -50%) rotate(10deg) scale(1.08) } 90% { transform: translate(-50%, -50%) rotate(-6deg) scale(1.04) } }
+@keyframes mw-basket-rustle { 0%,78%,100% { transform: rotate(0deg) } 82% { transform: rotate(-4deg) translateY(-1px) } 88% { transform: rotate(4deg) } 94% { transform: rotate(-2deg) } }
+@keyframes mw-storm-flash { 0%,92%,100% { opacity: 0 } 94% { opacity: .55 } 96% { opacity: .1 } 98% { opacity: .4 } }
+`}</style>
+
+      {sideBySide ? (
+        <div className="grid w-full grid-cols-2 items-stretch gap-0 divide-x divide-ink/15" data-wing-layout="side-by-side">
+          {cottagePanel}
+          {annexPanel}
         </div>
-      ) : null}
+      ) : (
+        <div
+          className="flex w-[200%] transition-transform duration-300 ease-[cubic-bezier(.22,1,.36,1)] motion-reduce:transition-none"
+          style={{ transform: activeWing === "cottage" ? "translateX(0%)" : "translateX(-50%)" }}
+          data-wing-layout="single"
+        >
+          <div className={`w-1/2 shrink-0 ${activeWing !== "cottage" ? "pointer-events-none" : ""}`}>{cottagePanel}</div>
+          <div className={`w-1/2 shrink-0 ${activeWing !== "annex" ? "pointer-events-none" : ""}`}>{annexPanel}</div>
+        </div>
+      )}
 
       {couple.unseenEvolution && stage !== "egg" && !hatching ? (
         <EvolutionOverlay room={room} onSeen={onEvolutionSeen} />
@@ -4259,45 +5046,115 @@ export function IsometricRoomStage({
   );
 }
 
-/** Gentle organic glint sparkle on undiscovered interactive objects (fades once tapped). */
+/* ---------------------------------- Helpers ---------------------------------- */
+
+function WindowWeatherOverlay({
+  weather,
+  daylight,
+  clipPath,
+  side,
+  reducedMotion,
+}: {
+  weather: CityWeather | null;
+  daylight: boolean;
+  clipPath: string;
+  side: "left" | "right";
+  reducedMotion: boolean;
+}) {
+  const kind = weather?.kind;
+  const isRain = kind === "rain" || kind === "storm";
+  const isSnow = kind === "snow";
+  const isFogOrCloud = kind === "fog" || kind === "cloudy" || kind === "partly_cloudy";
+  const isClearSun = kind === "clear" && daylight;
+
+  return (
+    <span aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden" style={{ clipPath }}>
+      {/* Base sky tint */}
+      {!daylight ? (
+        <span
+          data-window-tint={`${side}-night`}
+          className="relative block h-full w-full bg-[#2C3A66]/55"
+        >
+          {[
+            { x: 30, y: 28, s: 2.5, d: 0 },
+            { x: 56, y: 36, s: 2, d: 550 },
+            { x: 70, y: 48, s: 2.5, d: 1100 },
+            { x: 40, y: 54, s: 2, d: 1650 },
+          ].map((st, idx) => (
+            <span
+              key={idx}
+              className="absolute rounded-[1px] bg-[#FFF7CC] animate-[mw-twinkle_2.8s_ease-in-out_infinite]"
+              style={{ left: `${st.x}%`, top: `${st.y}%`, width: `${st.s}px`, height: `${st.s}px`, animationDelay: `${st.d}ms` }}
+            />
+          ))}
+        </span>
+      ) : side === "left" ? (
+        <span
+          data-window-tint="left-day"
+          className="absolute inset-0 bg-[#DCEEFF]/40"
+          style={{ backgroundImage: "linear-gradient(155deg, rgba(255,253,240,0.45) 0%, rgba(220,238,255,0.38) 55%, rgba(190,224,255,0.25) 100%)" }}
+        />
+      ) : null}
+
+      {/* Clear sunny warmth */}
+      {isClearSun ? (
+        <span
+          data-window-weather={`${side}-clear`}
+          className="absolute inset-0 bg-[radial-gradient(circle_at_30%_25%,rgba(255,244,168,0.52),transparent_68%)]"
+        />
+      ) : null}
+
+      {/* Live rain or storm streaks */}
+      {isRain ? (
+        <span data-window-weather={`${side}-${kind}`} className="absolute inset-0 bg-[#5C7299]/22">
+          {!reducedMotion
+            ? Array.from({ length: kind === "storm" ? 10 : 7 }, (_, i) => (
+                <span
+                  key={i}
+                  className="absolute -top-2 h-[10px] w-[1.5px] rounded-full bg-[#DCEEFF]/85 animate-[mw-rain-drop_0.95s_linear_infinite]"
+                  style={{ left: `${14 + i * (kind === "storm" ? 8 : 11)}%`, animationDelay: `${i * 120}ms` }}
+                />
+              ))
+            : null}
+          {kind === "storm" && !reducedMotion ? (
+            <span className="absolute inset-0 bg-[#FFFBE0] animate-[mw-storm-flash_4.8s_linear_infinite]" />
+          ) : null}
+        </span>
+      ) : null}
+
+      {/* Live gentle snow crystals */}
+      {isSnow && !reducedMotion ? (
+        <span data-window-weather={`${side}-snow`} className="absolute inset-0 bg-[#DCEEFF]/18">
+          {Array.from({ length: 8 }, (_, i) => (
+            <span
+              key={i}
+              className="absolute -top-1 h-[3px] w-[3px] rounded-[1px] bg-white shadow-[0_0_2px_rgba(255,255,255,.9)] animate-[mw-snow_2.6s_linear_infinite]"
+              style={{ left: `${16 + i * 9}%`, animationDelay: `${i * 310}ms`, ["--dx" as string]: `${(i % 2 === 0 ? -1 : 1) * 6}px` }}
+            />
+          ))}
+        </span>
+      ) : null}
+
+      {/* Subtle fog / cloudy drift */}
+      {isFogOrCloud ? (
+        <span
+          data-window-weather={`${side}-${kind}`}
+          className="absolute inset-x-[-10%] top-[28%] h-[34%] rounded-full bg-white/35 blur-[2px] animate-[mw-mist-drift_5.5s_ease-in-out_infinite]"
+        />
+      ) : null}
+    </span>
+  );
+}
+
 function AmbientGlint({ x, y, delayMs }: { x: number; y: number; delayMs: number }) {
   return (
     <span
       aria-hidden="true"
       className="pointer-events-none absolute animate-[mw-ambient-glint_4.4s_ease-in-out_infinite] text-[12px] text-yolk [text-shadow:0_0_2px_#fff,0_1px_0_#4a3f35]"
-      style={{
-        left: `${x}%`,
-        top: `${y}%`,
-        transform: "translate(-50%, -50%)",
-        animationDelay: `${delayMs}ms`,
-        zIndex: 26,
-      }}
+      style={{ left: `${x}%`, top: `${y}%`, transform: "translate(-50%, -50%)", animationDelay: `${delayMs}ms`, zIndex: 26 }}
     >
       ✦
     </span>
-  );
-}
-
-function SleepEyelids({ spec }: { spec: NonNullable<ReturnType<typeof duckSleepEyelids>> }) {
-  const pct = (v: number) => `${(v / 256) * 100}%`;
-  const renderEye = (eye: { cx: number; cy: number; rx: number; ry: number }, key: string) => (
-    <g key={key}>
-      <ellipse cx={eye.cx} cy={eye.cy} rx={eye.rx + 1.5} ry={eye.ry + 1.5} fill={spec.featherColor} />
-      <rect x={eye.cx - eye.rx} y={eye.cy} width={eye.rx * 2} height={2.8} rx={1.2} fill="#4A3F35" />
-    </g>
-  );
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 256 256"
-      shapeRendering="crispEdges"
-      className="pointer-events-none absolute inset-0 h-full w-full"
-      style={{ width: pct(256), height: pct(256) }}
-    >
-      {renderEye(spec.leftEye, "l")}
-      {renderEye(spec.rightEye, "r")}
-      <ellipse cx={spec.rightEye.cx + 12} cy={spec.rightEye.cy + 11} rx={7} ry={4} fill="#F29E8B" opacity={0.45} />
-    </svg>
   );
 }
 
@@ -4343,26 +5200,12 @@ function RadiantSparkles() {
   );
 }
 
-function Zzz({ leftPct, topPct }: { leftPct: number; topPct: number }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="pointer-events-none absolute font-pixel text-[10px] text-[#6478A6] [text-shadow:1px_1px_0_#FFFDF5]"
-      style={{ left: `${leftPct}%`, top: `${topPct}%`, transform: "translate(-50%, -50%)" }}
-    >
-      <span className="absolute animate-[mw-zzz_2.4s_ease-out_infinite]">z</span>
-      <span className="absolute animate-[mw-zzz_2.4s_ease-out_infinite] [animation-delay:.8s]">z</span>
-      <span className="absolute animate-[mw-zzz_2.4s_ease-out_infinite] [animation-delay:1.6s]">Z</span>
-    </span>
-  );
-}
-
 export function WarmEggCard({
   room,
   onWarmEgg,
 }: {
   room: RoomStateResponse;
-  onWarmEgg: (petName: string) => Promise<void>;
+  onWarmEgg: (petName: string, soloHatch?: boolean) => Promise<void>;
 }) {
   const { couple, currentPartner, partners } = room;
   const warmed = couple.eggWarmedBy.length;
@@ -4373,11 +5216,11 @@ export function WarmEggCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = async () => {
+  const submit = async (soloHatch = false) => {
     setBusy(true);
     setError(null);
     try {
-      await onWarmEgg(name.trim());
+      await onWarmEgg(name.trim(), soloHatch);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -4412,19 +5255,29 @@ export function WarmEggCard({
           maxLength={24}
           onChange={(e) => setName(e.target.value)}
           aria-label="Pet name"
-          disabled={busy || youWarmed}
+          disabled={busy || (youWarmed && other.joined)}
         />
-        <PixelButton tone="butter" className="shrink-0 px-2.5 py-1.5 text-[11px]" onClick={submit} disabled={busy || youWarmed}>
+        <PixelButton tone="butter" className="shrink-0 px-2.5 py-1.5 text-[11px]" onClick={() => void submit(false)} disabled={busy || youWarmed}>
           {busy ? "…" : youWarmed ? "Warmed ✓" : "🔥 Warm"}
         </PixelButton>
       </div>
-      {youWarmed && !partnerWarmed && other.joined ? (
-        <p className="mt-1 text-[10px] font-bold text-sage-deep">Waiting for {other.name} to warm it too…</p>
-      ) : null}
       {!other.joined ? (
-        <p className="mt-1 text-[10px] font-bold text-ink/65">
-          Share your invite link so {other.name} can help hatch!
-        </p>
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold text-ink/65">
+            Share invite link or hatch early:
+          </p>
+          <button
+            type="button"
+            data-solo-hatch="true"
+            disabled={busy}
+            onClick={() => void submit(true)}
+            className="shrink-0 cursor-pointer rounded-full border-[1.5px] border-ink bg-sage px-2.5 py-1 text-[10px] font-extrabold whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)] transition active:translate-y-[1px] disabled:opacity-55"
+          >
+            Hatch solo now &amp; invite later
+          </button>
+        </div>
+      ) : youWarmed && !partnerWarmed ? (
+        <p className="mt-1 text-[10px] font-bold text-sage-deep">Waiting for {other.name} to warm it too…</p>
       ) : null}
       <ErrorNote message={error} />
     </div>
