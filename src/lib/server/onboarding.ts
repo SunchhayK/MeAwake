@@ -1,29 +1,32 @@
 /**
- * Onboarding and private invite links. Partner 1 creates the room in the
- * /onboarding wizard; Partner 2 joins through a single-use invite token.
- * Both flows run in transactions so a double submit can't create two rooms
- * or redeem one invite twice.
+ * Multi-tenant onboarding and private invite links.
+ * Any pair (couple, friends, family, roommates) can create their own house,
+ * even when other houses already exist. Day-0 solo start hatches the starter
+ * duck immediately while keeping the invite link active for Partner 2.
  */
 
 import { randomBytes } from "node:crypto";
 import { and, count, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { otherAvatarKey, seedStaticCatalog, type DbExecutor } from "@/db/catalog";
-import { coupleState, partners, promptEntries, quests, type Partner } from "@/db/schema";
+import {
+  ensureHouseStarterItems,
+  otherAvatarKey,
+  unlockHouseMilestones,
+  type DbExecutor,
+} from "@/db/catalog";
+import { houseMembers, houses, pets, promptEntries, quests, type HouseMember } from "@/db/schema";
 import type { InvitePreviewDTO, OnboardingStatusDTO, RoomStateResponse } from "@/lib/api-types";
 import { hashPasscode } from "@/lib/auth";
 import { promptForCycle } from "@/lib/game/prompts";
 import { buildQuestRows } from "@/lib/game/quests";
+import { getLocalCycleDate } from "@/lib/game/streak";
 import { addDays } from "@/lib/game/time";
 import { ApiError, conflict, notFound } from "./errors";
-import { buildRoomState, joinPathForToken, roomCycleDate } from "./room-state";
+import { buildRoomState, joinPathForToken } from "./room-state";
 import { isInviteTokenShape, type OnboardingInput, type PartnerProfileInput } from "./validation";
 
 export const INVITE_INACTIVE_MESSAGE = "This invite link is no longer active.";
-const ALREADY_SET_UP_MESSAGE = "MeAwake is already set up. Sign in instead.";
 const SEEDED_PROMPT_DAYS = 7;
-/** Arbitrary constant key that serializes concurrent onboarding attempts. */
-const ONBOARDING_LOCK_KEY = 0x4d65_4177;
 
 /** 18 random bytes as base64url: a 24-character, URL-safe, 144-bit token. */
 export function generateInviteToken(): string {
@@ -31,46 +34,90 @@ export function generateInviteToken(): string {
 }
 
 export async function getOnboardingStatus(exec: DbExecutor = getDb()): Promise<OnboardingStatusDTO> {
-  const rows = await exec.select({ slug: partners.slug, n: count() }).from(partners).groupBy(partners.slug);
+  const [houseCountRow] = await exec.select({ n: count() }).from(houses);
+  const houseCount = houseCountRow?.n ?? 0;
+  const rows = await exec
+    .select({ slug: houseMembers.slug, n: count() })
+    .from(houseMembers)
+    .groupBy(houseMembers.slug);
   const partnerCount = rows.reduce((sum, r) => sum + r.n, 0);
+  const hasPartner2 = rows.some((r) => r.slug === "partner" && r.n > 0);
   return {
-    initialized: rows.some((r) => r.slug === "you" && r.n > 0),
+    initialized: houseCount > 0,
+    houseCount,
     partnerCount,
-    hasPartner2: rows.some((r) => r.slug === "partner" && r.n > 0),
+    hasPartner2,
   };
 }
 
-/** Today's quests and the next week of prompts, so a fresh room is fully playable. */
-async function seedDailyRows(exec: DbExecutor, now: Date): Promise<void> {
-  const cycleDate = roomCycleDate(now);
-  await exec.insert(quests).values(buildQuestRows(cycleDate)).onConflictDoNothing();
+/** Today's quests and the next week of prompts, scoped to the creator's house and timezone. */
+async function seedDailyRows(
+  exec: DbExecutor,
+  houseId: string,
+  relationshipType: OnboardingInput["relationshipType"],
+  creatorTimezone: string,
+  now: Date,
+): Promise<void> {
+  const cycleDate = getLocalCycleDate(now, creatorTimezone);
+  await exec
+    .insert(quests)
+    .values(buildQuestRows(cycleDate).map((row) => ({ ...row, houseId })))
+    .onConflictDoNothing();
   const promptRows = Array.from({ length: SEEDED_PROMPT_DAYS }, (_, i) => {
     const date = addDays(cycleDate, i);
-    return { cycleDate: date, promptText: promptForCycle(date) };
+    return {
+      houseId,
+      cycleDate: date,
+      promptText: promptForCycle(date, relationshipType),
+    };
   });
-  await exec.insert(promptEntries).values(promptRows).onConflictDoNothing({ target: promptEntries.cycleDate });
+  await exec
+    .insert(promptEntries)
+    .values(promptRows)
+    .onConflictDoNothing({ target: [promptEntries.houseId, promptEntries.cycleDate] });
 }
 
 export interface CreateOnboardingResult {
-  partner: Partner;
+  partner: HouseMember;
+  houseId: string;
   inviteToken: string;
   joinPath: string;
   state: RoomStateResponse;
 }
 
-/** Creates Partner 1, a Lv. 0 egg, the static catalog, and an invite for Partner 2. */
-export async function createOnboarding(input: OnboardingInput, now: Date = new Date()): Promise<CreateOnboardingResult> {
+/** Creates a brand-new house, Partner 1, starter duck (egg or solo-hatched), starter items, and invite token. */
+export async function createOnboarding(
+  input: OnboardingInput,
+  now: Date = new Date(),
+): Promise<CreateOnboardingResult> {
   const passcodeHash = hashPasscode(input.passcode);
   const inviteToken = generateInviteToken();
 
-  const partner = await getDb().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${ONBOARDING_LOCK_KEY})`);
-    const [existing] = await tx.select({ n: count() }).from(partners);
-    if ((existing?.n ?? 0) > 0) throw conflict(ALREADY_SET_UP_MESSAGE);
+  const { member, houseId } = await getDb().transaction(async (tx) => {
+    const [house] = await tx
+      .insert(houses)
+      .values({
+        houseName: input.houseName,
+        relationshipType: input.relationshipType,
+        chapterType: input.chapterType,
+        chapterTitle: input.chapterTitle,
+        chapterStartDate: input.tripStartDate,
+        chapterEndDate: input.returnDate,
+        soloStarted: input.soloStart,
+        housewarmingUnlocked: false,
+        inviteToken,
+        invitedPartnerName: input.partnerName,
+        invitedPartnerCity: input.partnerCityLabel,
+        inviteUsedAt: null,
+        revision: 1,
+      })
+      .returning();
+    if (!house) throw new ApiError(500, "Could not create your house.");
 
     const [created] = await tx
-      .insert(partners)
+      .insert(houseMembers)
       .values({
+        houseId: house.id,
         slug: "you",
         name: input.name,
         cityLabel: input.cityLabel,
@@ -83,77 +130,85 @@ export async function createOnboarding(input: OnboardingInput, now: Date = new D
       .returning();
     if (!created) throw new ApiError(500, "Could not create your profile.");
 
-    // A leftover couple row without partners (e.g. after manual cleanup) is reset to a fresh egg.
-    const fresh = {
-      tripStartDate: input.tripStartDate,
-      returnDate: input.returnDate,
-      petName: null,
-      petLevel: 0,
-      petExp: 0,
-      petStage: "egg" as const,
-      eggWarmedBy: [],
+    await tx.insert(pets).values({
+      houseId: house.id,
+      species: "duck",
+      coat: input.petCoat,
+      temperament: input.petTemperament,
+      name: input.petName,
+      stage: input.soloStart ? "duckling" : "egg",
+      level: input.soloStart ? 1 : 0,
+      exp: 0,
+      room: "living",
+      isStarter: true,
+      eggWarmedBy: input.soloStart ? ["you"] : [],
       stageSeenBy: [],
-      currentStreak: 0,
-      longestStreak: 0,
-      lastStreakCycle: null,
-      freezeTokens: 0,
-      starsBalance: 0,
-      inviteToken,
-      invitedPartnerName: input.partnerName,
-      invitedPartnerCity: input.partnerCityLabel,
-      inviteUsedAt: null,
-    };
-    await tx
-      .insert(coupleState)
-      .values({ id: 1, ...fresh })
-      .onConflictDoUpdate({ target: coupleState.id, set: fresh });
+      namedBySlug: input.petName ? "you" : null,
+      adoptedAt: now,
+    });
 
-    await seedStaticCatalog(tx, now);
-    await seedDailyRows(tx, now);
-    return created;
+    if (input.soloStart) {
+      await unlockHouseMilestones(tx, house.id, ["egg_hatch"], now);
+    }
+
+    await ensureHouseStarterItems(tx, house.id, now);
+    await seedDailyRows(tx, house.id, input.relationshipType, input.timezone, now);
+    return { member: created, houseId: house.id };
   });
 
   return {
-    partner,
+    partner: member,
+    houseId,
     inviteToken,
     joinPath: joinPathForToken(inviteToken),
-    state: await buildRoomState(partner.id, now),
+    state: await buildRoomState(member.id, now),
   };
 }
 
 /** Public preview of an open invite. Throws 404 for unknown, used, or malformed tokens. */
 export async function getInvitePreview(token: string, exec: DbExecutor = getDb()): Promise<InvitePreviewDTO> {
   if (!isInviteTokenShape(token)) throw notFound(INVITE_INACTIVE_MESSAGE);
-  const [couple] = await exec
+  const [house] = await exec
     .select()
-    .from(coupleState)
-    .where(and(eq(coupleState.inviteToken, token), isNull(coupleState.inviteUsedAt)))
+    .from(houses)
+    .where(and(eq(houses.inviteToken, token), isNull(houses.inviteUsedAt)))
     .limit(1);
-  if (!couple) throw notFound(INVITE_INACTIVE_MESSAGE);
+  if (!house) throw notFound(INVITE_INACTIVE_MESSAGE);
 
-  const rows = await exec.select().from(partners);
-  const inviter = rows.find((p) => p.slug === "you");
-  if (!inviter || rows.some((p) => p.slug === "partner")) throw notFound(INVITE_INACTIVE_MESSAGE);
+  const [members, housePets] = await Promise.all([
+    exec.select().from(houseMembers).where(eq(houseMembers.houseId, house.id)),
+    exec.select().from(pets).where(eq(pets.houseId, house.id)),
+  ]);
+  const inviter = members.find((p) => p.slug === "you");
+  if (!inviter || members.some((p) => p.slug === "partner")) {
+    throw notFound(INVITE_INACTIVE_MESSAGE);
+  }
+  const starter = housePets.find((p) => p.isStarter) ?? housePets[0];
 
   return {
+    houseName: house.houseName,
+    relationshipType: house.relationshipType,
+    chapterType: house.chapterType,
+    chapterTitle: house.chapterTitle,
     inviterName: inviter.name,
     inviterCity: inviter.cityLabel,
     inviterAvatarKey: inviter.avatarKey,
-    suggestedName: couple.invitedPartnerName ?? "",
-    suggestedCity: couple.invitedPartnerCity ?? "Home",
+    suggestedName: house.invitedPartnerName ?? "",
+    suggestedCity: house.invitedPartnerCity ?? "Home",
     suggestedAvatarKey: otherAvatarKey(inviter.avatarKey),
-    petName: couple.petName,
-    tripStartDate: couple.tripStartDate.toISOString(),
-    returnDate: couple.returnDate.toISOString(),
+    petName: starter?.name ?? null,
+    tripStartDate: house.chapterStartDate.toISOString(),
+    returnDate: house.chapterEndDate?.toISOString() ?? null,
+    soloStarted: house.soloStarted,
   };
 }
 
 export interface JoinInviteResult {
-  partner: Partner;
+  partner: HouseMember;
   state: RoomStateResponse;
 }
 
-/** Redeems a single-use invite: creates Partner 2 and clears the token. */
+/** Redeems a single-use invite: creates Partner 2 in that house and clears the token. */
 export async function joinInvite(
   token: string,
   input: PartnerProfileInput,
@@ -162,16 +217,26 @@ export async function joinInvite(
   if (!isInviteTokenShape(token)) throw notFound(INVITE_INACTIVE_MESSAGE);
   const passcodeHash = hashPasscode(input.passcode);
 
-  const partner = await getDb().transaction(async (tx) => {
-    const [couple] = await tx.select().from(coupleState).where(eq(coupleState.id, 1)).for("update");
-    if (!couple || couple.inviteToken !== token) throw notFound(INVITE_INACTIVE_MESSAGE);
-    if (couple.inviteUsedAt) throw conflict("This invite was already used. Sign in instead.");
-    const [existing] = await tx.select({ id: partners.id }).from(partners).where(eq(partners.slug, "partner"));
+  const member = await getDb().transaction(async (tx) => {
+    const [house] = await tx
+      .select()
+      .from(houses)
+      .where(eq(houses.inviteToken, token))
+      .limit(1)
+      .for("update");
+    if (!house || house.inviteToken !== token) throw notFound(INVITE_INACTIVE_MESSAGE);
+    if (house.inviteUsedAt) throw conflict("This invite was already used. Sign in instead.");
+    const [existing] = await tx
+      .select({ id: houseMembers.id })
+      .from(houseMembers)
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.slug, "partner")))
+      .limit(1);
     if (existing) throw conflict("Your partner already joined. Sign in instead.");
 
     const [created] = await tx
-      .insert(partners)
+      .insert(houseMembers)
       .values({
+        houseId: house.id,
         slug: "partner",
         name: input.name,
         cityLabel: input.cityLabel,
@@ -184,24 +249,48 @@ export async function joinInvite(
       .returning();
     if (!created) throw new ApiError(500, "Could not create your profile.");
 
-    await tx.update(coupleState).set({ inviteToken: null, inviteUsedAt: now }).where(eq(coupleState.id, 1));
+    await tx
+      .update(houses)
+      .set({
+        inviteToken: null,
+        inviteUsedAt: now,
+        revision: sql`${houses.revision} + 1`,
+        updatedAt: now,
+      })
+      .where(eq(houses.id, house.id));
     return created;
   });
 
-  return { partner, state: await buildRoomState(partner.id, now) };
+  return { partner: member, state: await buildRoomState(member.id, now) };
 }
 
-/** Replaces the open invite token. Only Partner 1 may do this, and only before Partner 2 joins. */
-export async function regenerateInvite(partner: Pick<Partner, "id" | "slug">): Promise<{ inviteToken: string; joinPath: string }> {
-  if (partner.slug !== "you") throw new ApiError(403, "Only the person who created the room can manage the invite.");
+/** Replaces the open invite token for the caller's house. Only Partner 1 may do this before Partner 2 joins. */
+export async function regenerateInvite(
+  member: Pick<HouseMember, "id" | "houseId" | "slug">,
+): Promise<{ inviteToken: string; joinPath: string }> {
+  if (member.slug !== "you") {
+    throw new ApiError(403, "Only the person who created the house can manage the invite.");
+  }
   const inviteToken = generateInviteToken();
 
   await getDb().transaction(async (tx) => {
-    const [couple] = await tx.select().from(coupleState).where(eq(coupleState.id, 1)).for("update");
-    if (!couple) throw new ApiError(409, "MeAwake isn't set up yet. Open /onboarding to create your room.");
-    const [joined] = await tx.select({ id: partners.id }).from(partners).where(eq(partners.slug, "partner"));
-    if (joined || couple.inviteUsedAt) throw conflict("Your partner already joined.");
-    await tx.update(coupleState).set({ inviteToken }).where(eq(coupleState.id, 1));
+    const [house] = await tx
+      .select()
+      .from(houses)
+      .where(eq(houses.id, member.houseId))
+      .limit(1)
+      .for("update");
+    if (!house) throw new ApiError(409, "MeAwake isn't set up yet. Open /onboarding to create your room.");
+    const [joined] = await tx
+      .select({ id: houseMembers.id })
+      .from(houseMembers)
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.slug, "partner")))
+      .limit(1);
+    if (joined || house.inviteUsedAt) throw conflict("Your partner already joined.");
+    await tx
+      .update(houses)
+      .set({ inviteToken, revision: sql`${houses.revision} + 1`, updatedAt: new Date() })
+      .where(eq(houses.id, house.id));
   });
 
   return { inviteToken, joinPath: joinPathForToken(inviteToken) };

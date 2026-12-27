@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798397685175,
+      "tag": "0000_initial_homestead",
+      "breakpoints": true
+    }
+  ]
+}

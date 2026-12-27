@@ -67,8 +67,15 @@ describe("parsePhotoDataUrl", () => {
 });
 
 describe("request body parsers", () => {
-  it("parses login bodies", () => {
+  it("parses login bodies with optional houseId", () => {
+    const houseId = "9a4d2f00-2222-4b4b-8d8d-000000000099";
     expect(parseLoginBody({ slug: "you", passcode: "1234" })).toEqual({ slug: "you", passcode: "1234" });
+    expect(parseLoginBody({ houseId, slug: "partner", passcode: "1234" })).toEqual({
+      houseId,
+      slug: "partner",
+      passcode: "1234",
+    });
+    expect400(() => parseLoginBody({ houseId: "bad", slug: "you", passcode: "1234" }));
     expect400(() => parseLoginBody({ slug: "admin", passcode: "1234" }));
     expect400(() => parseLoginBody({ slug: "partner" }));
     expect400(() => parseLoginBody(null));
@@ -90,9 +97,13 @@ describe("request body parsers", () => {
   });
 
   it("parses egg, prompt, and shop bodies", () => {
-    expect(parseEggWarmBody(undefined)).toEqual({ petName: null });
-    expect(parseEggWarmBody({ petName: "  Sir   Quacks " })).toEqual({ petName: "Sir Quacks" });
+    expect(parseEggWarmBody(undefined)).toEqual({ petName: null, soloHatch: false });
+    expect(parseEggWarmBody({ petName: "  Sir   Quacks ", soloHatch: true })).toEqual({
+      petName: "Sir Quacks",
+      soloHatch: true,
+    });
     expect400(() => parseEggWarmBody({ petName: "x".repeat(25) }));
+    expect400(() => parseEggWarmBody({ soloHatch: "yes" }));
 
     expect(parsePromptAnswerBody({ text: " hi " })).toEqual({ cycleDate: null, text: "hi" });
     expect(parsePromptAnswerBody({ cycleDate: "2026-12-18", text: "hi" }).cycleDate).toBe("2026-12-18");
@@ -104,21 +115,42 @@ describe("request body parsers", () => {
     expect400(() => parseShopBody({ itemKey: "../x", action: "buy" }));
   });
 
-  it("parses settings with timezone and date validation", () => {
+  it("parses settings in the member timezone, supporting vinylSong, avatarKey, petId, and nullable returnDate", () => {
+    const petId = "7f2b1c8e-1111-4a4a-9c9c-000000000001";
     const parsed = parseSettingsBody({
+      petId,
       petName: "",
       partnerName: " Sam ",
+      cityLabel: "Phnom Penh",
       timezone: "Asia/Ho_Chi_Minh",
+      avatarKey: "nightcap",
+      houseName: "Sunbeam House",
+      relationshipType: "friends",
+      chapterType: "open_ended",
+      chapterTitle: "No Rush",
       tripStartDate: "2026-12-18",
-      returnDate: "2027-06-16T12:00:00.000Z",
+      returnDate: null,
+      vinylSong: {
+        title: "Afternoon Rain",
+        artist: "Cozy Trio",
+        url: "https://open.spotify.com/track/abc",
+      },
     });
+    expect(parsed.petId).toBe(petId);
     expect(parsed.petName).toBeNull();
     expect(parsed.partnerName).toBe("Sam");
+    expect(parsed.cityLabel).toBe("Phnom Penh");
     expect(parsed.timezone).toBe("Asia/Ho_Chi_Minh");
-    // Midnight in Montreal (EST, UTC-5).
-    expect(parsed.tripStartDate?.toISOString()).toBe("2026-12-18T05:00:00.000Z");
-    expect(parsed.returnDate?.toISOString()).toBe("2027-06-16T12:00:00.000Z");
+    expect(parsed.avatarKey).toBe("nightcap");
+    expect(parsed.relationshipType).toBe("friends");
+    expect(parsed.chapterType).toBe("open_ended");
+    expect(parsed.returnDate).toBeNull();
+    // Midnight in Asia/Ho_Chi_Minh (UTC+7), no longer hardcoded to Montreal!
+    expect(parsed.tripStartDate?.toISOString()).toBe("2026-12-17T17:00:00.000Z");
+    expect(parsed.vinylSong?.title).toBe("Afternoon Rain");
 
+    expect(parseSettingsBody({ vinylSong: null }).vinylSong).toBeNull();
+    expect400(() => parseSettingsBody({ vinylSong: { title: "Bad", url: "http://insecure.example/a" } }), /https/);
     expect400(() => parseSettingsBody({}), /Nothing/);
     expect400(() => parseSettingsBody({ timezone: "Mars/Olympus" }), /timezone/);
     expect400(() => parseSettingsBody({ returnDate: "next week" }));
@@ -127,9 +159,12 @@ describe("request body parsers", () => {
 });
 
 describe("room rules", () => {
-  it("counts every activity except tap-to-pet as feeding", () => {
-    expect(["checkin", "photo", "prompt", "moment"].every((t) => isFeedingActivity(t as never))).toBe(true);
+  it("counts every core activity except tap-to-pet and bonus types as feeding", () => {
+    expect((["checkin", "photo", "prompt", "moment"] as const).every((t) => isFeedingActivity(t))).toBe(true);
     expect(isFeedingActivity("pet")).toBe(false);
+    expect(isFeedingActivity("treat")).toBe(false);
+    expect(isFeedingActivity("feast")).toBe(false);
+    expect(isFeedingActivity("gift")).toBe(false);
   });
 
   it("keeps one item per head/neck slot but lets shelf souvenirs stack", () => {
@@ -164,22 +199,30 @@ describe("room rules", () => {
     expect(progressMilestoneKeys({ stage: "adult", level: 45, longestStreak: 30 })).toContain("streak_30");
   });
 
-  it("derives countdown milestones from souvenirs, halfway, and reunion", () => {
+  it("derives chapter milestones including golden duck and metro ticket", () => {
     expect(
       countdownMilestoneKeys({
-        souvenirsUnlocked: ["souvenir_bagel", "souvenir_maple_leaf", "souvenir_snow_globe"],
+        souvenirsUnlocked: [
+          "souvenir_bagel",
+          "souvenir_maple_leaf",
+          "souvenir_golden_duck",
+          "souvenir_metro_ticket",
+          "souvenir_snow_globe",
+        ],
         halfwayReached: true,
         phase: "mid_trip",
       }),
-    ).toEqual(["day_30_souvenir", "day_60_souvenir", "halfway"]);
+    ).toEqual(["day_30_souvenir", "day_60_souvenir", "halfway", "day_120_souvenir"]);
     expect(countdownMilestoneKeys({ souvenirsUnlocked: [], halfwayReached: true, phase: "reunion" })).toEqual([
       "halfway",
       "reunion",
     ]);
   });
 
-  it("flags an unseen evolution per partner, never for the egg", () => {
+  it("flags an unseen evolution per partner, never for egg or newly adopted baby", () => {
     expect(isUnseenEvolution("egg", [], "you")).toBe(false);
+    expect(isUnseenEvolution("baby", [], "you")).toBe(false);
+    expect(isUnseenEvolution("grown", [], "you")).toBe(true);
     expect(isUnseenEvolution("duckling", [], "you")).toBe(true);
     expect(isUnseenEvolution("duckling", ["you"], "you")).toBe(false);
     expect(isUnseenEvolution("duckling", ["you"], "partner")).toBe(true);
@@ -204,7 +247,7 @@ describe("room rules", () => {
     expect(pickLatestPartnerNote([], "you", now)).toBeNull();
   });
 
-  it("hides the partner's prompt answer until the viewer answers", () => {
+  it("hides the partner's prompt answer until the viewer answers or the cycle ends", () => {
     const answer = { text: "pho", answeredAt: "2026-12-18T10:00:00.000Z" };
     const entry = { id: "p1", cycleDate: "2026-12-18", promptText: "Food?", answers: { partner: answer } };
     expect(toPromptDTO(entry, "you")).toEqual({
@@ -215,6 +258,7 @@ describe("room rules", () => {
       partnerAnswered: true,
       partnerAnswer: null,
     });
+    expect(toPromptDTO(entry, "you", true).partnerAnswer?.text).toBe("pho");
     const both = { ...entry, answers: { partner: answer, you: { ...answer, text: "bagels" } } };
     expect(toPromptDTO(both, "you").partnerAnswer?.text).toBe("pho");
     expect(toPromptDTO(both, "partner").partnerAnswer?.text).toBe("bagels");

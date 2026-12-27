@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, pushes the Drizzle schema, starts the MeAwake container, and verifies /api/health.
+# Builds, runs versioned Drizzle migrations, starts the MeAwake container, and verifies /api/health.
 # Run inside an environment directory (e.g. /home/ruined/Home/projects/meawake-staging or meawake-prod)
 # that contains its own .env file.
 set -euo pipefail
@@ -20,8 +20,8 @@ CONTAINER="${CONTAINER_NAME:-meawake-prod}"
 echo "[deploy] Building ${CONTAINER} (${MEAWAKE_ENV:-production})..."
 docker compose build meawake migrate
 
-echo "[deploy] Pushing database schema..."
-docker compose --profile tools run --rm migrate
+echo "[deploy] Running database migrations..."
+docker compose --profile tools run --rm migrate npm run db:migrate
 
 echo "[deploy] Starting ${CONTAINER} on 127.0.0.1:${PORT}..."
 docker compose up -d meawake

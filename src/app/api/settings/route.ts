@@ -6,8 +6,8 @@ export const runtime = "nodejs";
 
 export async function PATCH(request: Request) {
   return handle(async () => {
-    const partner = await requirePartner();
-    const input = parseSettingsBody(await readJson(request));
-    return jsonOk(await updateSettings(partner.id, input));
+    const member = await requirePartner();
+    const input = parseSettingsBody(await readJson(request), member.timezone);
+    return jsonOk(await updateSettings(member.id, input));
   });
 }

@@ -1,12 +1,36 @@
 /** Pure request-body parsers. Each throws an ApiError(400) with a friendly message. */
 
-import { isAvatarKey, type AvatarKey } from "@/db/catalog";
-import type { PartnerSlug } from "@/db/schema";
+import { AVATAR_KEYS, isAvatarKey, type AvatarKey } from "@/db/catalog";
+import type {
+  GiftKind,
+  HouseChapterType,
+  HouseRelationshipType,
+  PartnerSlug,
+  VinylSongRecord,
+} from "@/db/schema";
+import { CHAPTER_TYPES, type ChapterType } from "@/lib/game/countdown";
 import { isValidTimeZone, parseCycleDate, zonedTimeToUtc, type CycleDate } from "@/lib/game/time";
-import { ROOMS, findRoomSlot, isRoomId, type RoomId } from "@/lib/room-slots";
+import {
+  PET_TEMPERAMENTS,
+  SPECIES_CATALOG,
+  isPetSpecies,
+  isPetTemperament,
+  type PetSpecies,
+  type PetTemperament,
+} from "@/lib/pets";
+import { ROOMS, ROOM_IDS, findRoomSlot, isRoomId, type RoomId } from "@/lib/room-slots";
 import { badRequest } from "./errors";
 
-export const ROOM_TIMEZONE = "America/Toronto";
+export const DEFAULT_DATE_TIMEZONE = "UTC";
+
+export const HOUSE_RELATIONSHIP_TYPES = [
+  "couple",
+  "friends",
+  "family",
+  "roommates",
+] as const satisfies readonly HouseRelationshipType[];
+
+export const GIFT_KINDS = ["note", "photo", "treat"] as const satisfies readonly GiftKind[];
 
 export const MAX_PHOTO_BYTES = 800 * 1024;
 export const MAX_NOTE_LENGTH = 500;
@@ -14,10 +38,18 @@ export const MAX_MOOD_LENGTH = 32;
 export const MAX_PROMPT_ANSWER_LENGTH = 1000;
 export const MAX_PET_NAME_LENGTH = 24;
 export const MAX_PARTNER_NAME_LENGTH = 40;
+export const MAX_HOUSE_NAME_LENGTH = 48;
+export const MAX_CHAPTER_TITLE_LENGTH = 60;
 export const MAX_PASSCODE_LENGTH = 128;
 export const MAX_CITY_LABEL_LENGTH = 40;
 export const MIN_NEW_PASSCODE_LENGTH = 4;
 export const MAX_NEW_PASSCODE_LENGTH = 64;
+export const MAX_SONG_TITLE_LENGTH = 80;
+export const MAX_SONG_ARTIST_LENGTH = 80;
+export const MAX_SONG_URL_LENGTH = 512;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HOTSPOT_KEY_RE = /^[a-z0-9_-]{1,48}$/;
 
 export type Body = Record<string, unknown>;
 
@@ -44,10 +76,57 @@ function requiredText(body: Body, key: string, maxLength: number): string {
   return value;
 }
 
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+function parseOptionalUuid(value: unknown, key: string): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (!isUuid(value)) throw badRequest(`${key} must be a valid id.`);
+  return value;
+}
+
+function parseRequiredUuid(value: unknown, key: string): string {
+  if (!isUuid(value)) throw badRequest(`${key} must be a valid id.`);
+  return value;
+}
+
+function parseRelationshipType(value: unknown): HouseRelationshipType {
+  if (typeof value !== "string" || !(HOUSE_RELATIONSHIP_TYPES as readonly string[]).includes(value)) {
+    throw badRequest(`relationshipType must be one of: ${HOUSE_RELATIONSHIP_TYPES.join(", ")}.`);
+  }
+  return value as HouseRelationshipType;
+}
+
+function parseChapterType(value: unknown): HouseChapterType {
+  if (typeof value !== "string" || !(CHAPTER_TYPES as readonly string[]).includes(value)) {
+    throw badRequest(`chapterType must be one of: ${CHAPTER_TYPES.join(", ")}.`);
+  }
+  return value as ChapterType;
+}
+
+function isEvergreenChapterType(chapterType: HouseChapterType): boolean {
+  return chapterType === "open_ended" || chapterType === "living_together";
+}
+
+function defaultChapterTitle(chapterType: HouseChapterType): string {
+  switch (chapterType) {
+    case "countdown":
+      return "Countdown Together";
+    case "next_trip":
+      return "Next Trip";
+    case "living_together":
+      return "Living Together";
+    case "open_ended":
+      return "Our Cozy Chapter";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Auth
 
 export interface LoginInput {
+  houseId?: string;
   slug: PartnerSlug;
   passcode: string;
 }
@@ -59,7 +138,8 @@ export function parseLoginBody(raw: unknown): LoginInput {
   if (typeof passcode !== "string" || passcode.length === 0 || passcode.length > MAX_PASSCODE_LENGTH) {
     throw badRequest("Passcode is required.");
   }
-  return { slug, passcode };
+  const houseId = parseOptionalUuid(body.houseId, "houseId");
+  return houseId ? { houseId, slug, passcode } : { slug, passcode };
 }
 
 // ---------------------------------------------------------------------------
@@ -76,9 +156,15 @@ export function parsePetName(value: unknown): string | null {
   return name;
 }
 
-export function parseEggWarmBody(raw: unknown): { petName: string | null } {
+export function parseEggWarmBody(raw: unknown): { petName: string | null; soloHatch: boolean } {
   const body = raw === undefined || raw === null ? {} : asBody(raw);
-  return { petName: parsePetName(body.petName) };
+  if (body.soloHatch !== undefined && typeof body.soloHatch !== "boolean") {
+    throw badRequest("soloHatch must be a boolean.");
+  }
+  return {
+    petName: parsePetName(body.petName),
+    soloHatch: body.soloHatch === true,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -217,6 +303,8 @@ export interface ShopInput {
   /** Set together, only for "buy" and "place"; always a known ROOM_SLOTS entry. */
   placedRoom?: RoomId;
   placedSlot?: string;
+  /** Optional target pet for hats/neckwear. Defaults to the starter duck. */
+  petId?: string;
 }
 
 export function parseShopBody(raw: unknown): ShopInput {
@@ -228,7 +316,12 @@ export function parseShopBody(raw: unknown): ShopInput {
   if (typeof action !== "string" || !(SHOP_ACTIONS as readonly string[]).includes(action)) {
     throw badRequest('action must be "buy", "place", "equip", or "unequip".');
   }
-  const input: ShopInput = { itemKey, action: action as ShopAction };
+  const petId = parseOptionalUuid(body.petId, "petId");
+  const input: ShopInput = {
+    itemKey,
+    action: action as ShopAction,
+    ...(petId ? { petId } : {}),
+  };
   if (action !== "buy" && action !== "place") return input;
 
   const placedRoom = body.placedRoom ?? null;
@@ -237,7 +330,9 @@ export function parseShopBody(raw: unknown): ShopInput {
     if (action === "place") throw badRequest("placedRoom and placedSlot are required to place an item.");
     return input;
   }
-  if (!isRoomId(placedRoom)) throw badRequest('placedRoom must be "living", "loft", or "garden".');
+  if (!isRoomId(placedRoom)) {
+    throw badRequest(`placedRoom must be one of: ${ROOM_IDS.join(", ")}.`);
+  }
   if (typeof placedSlot !== "string" || !findRoomSlot(placedRoom, placedSlot)) {
     throw badRequest(`placedSlot isn't a spot in the ${ROOMS[placedRoom].label}.`);
   }
@@ -248,53 +343,237 @@ export function parseShopBody(raw: unknown): ShopInput {
 // Pet room
 
 export interface MovePetInput {
+  petId?: string;
   room: RoomId;
 }
 
 export function parseMovePetInput(raw: unknown): MovePetInput {
   const body = asBody(raw);
-  if (!isRoomId(body.room)) throw badRequest('room must be "living", "loft", or "garden".');
-  return { room: body.room };
+  if (!isRoomId(body.room)) {
+    throw badRequest(`room must be one of: ${ROOM_IDS.join(", ")}.`);
+  }
+  const petId = parseOptionalUuid(body.petId, "petId");
+  return petId ? { petId, room: body.room } : { room: body.room };
+}
+
+// ---------------------------------------------------------------------------
+// Pet adoption
+
+export type AdoptPetInput =
+  | {
+      action: "pick";
+      species: PetSpecies;
+      coat: string;
+      temperament: PetTemperament;
+    }
+  | {
+      action: "reveal";
+      petName: string;
+    };
+
+export function parseAdoptPetBody(raw: unknown): AdoptPetInput {
+  const body = asBody(raw);
+  const action = body.action;
+  if (action === "pick") {
+    if (!isPetSpecies(body.species) || body.species === "duck") {
+      throw badRequest("species must be one of: cat, bunny, frog, corgi.");
+    }
+    const def = SPECIES_CATALOG[body.species];
+    if (typeof body.coat !== "string" || !def.coats.includes(body.coat)) {
+      throw badRequest(`coat for ${body.species} must be one of: ${def.coats.join(", ")}.`);
+    }
+    if (!isPetTemperament(body.temperament)) {
+      throw badRequest(`temperament must be one of: ${PET_TEMPERAMENTS.join(", ")}.`);
+    }
+    return {
+      action: "pick",
+      species: body.species,
+      coat: body.coat,
+      temperament: body.temperament,
+    };
+  }
+  if (action === "reveal") {
+    const petName = parsePetName(body.petName);
+    if (!petName) throw badRequest("A name is required when lifting the blanket.");
+    return { action: "reveal", petName };
+  }
+  throw badRequest('action must be "pick" or "reveal".');
+}
+
+// ---------------------------------------------------------------------------
+// Pantry treats & Co-op Feast
+
+export type TreatActionInput =
+  | { action: "feed"; petId: string; treatId: string | null }
+  | { action: "save"; treatId: string; note: string | null }
+  | { action: "feast"; treatId: string }
+  | { action: "feast_seen" };
+
+export function parseTreatBody(raw: unknown): TreatActionInput {
+  const body = asBody(raw);
+  const action = body.action;
+  if (action === "feed") {
+    const petId = parseRequiredUuid(body.petId, "petId");
+    const treatId = parseOptionalUuid(body.treatId, "treatId") ?? null;
+    return { action: "feed", petId, treatId };
+  }
+  if (action === "save") {
+    const treatId = parseRequiredUuid(body.treatId, "treatId");
+    return { action: "save", treatId, note: optionalText(body, "note", 140) };
+  }
+  if (action === "feast") {
+    const treatId = parseRequiredUuid(body.treatId, "treatId");
+    return { action: "feast", treatId };
+  }
+  if (action === "feast_seen") {
+    return { action: "feast_seen" };
+  }
+  throw badRequest('action must be "feed", "save", "feast", or "feast_seen".');
+}
+
+// ---------------------------------------------------------------------------
+// Hidden gifts
+
+export interface CreateGiftInput {
+  room: RoomId;
+  hotspotKey: string;
+  kind: GiftKind;
+  note: string | null;
+  photoDataUrl: string | null;
+  treatId: string | null;
+}
+
+export function parseCreateGiftBody(raw: unknown): CreateGiftInput {
+  const body = asBody(raw);
+  if (!isRoomId(body.room)) {
+    throw badRequest(`room must be one of: ${ROOM_IDS.join(", ")}.`);
+  }
+  if (typeof body.hotspotKey !== "string" || !HOTSPOT_KEY_RE.test(body.hotspotKey)) {
+    throw badRequest("hotspotKey is invalid.");
+  }
+  const kind = body.kind;
+  if (typeof kind !== "string" || !(GIFT_KINDS as readonly string[]).includes(kind)) {
+    throw badRequest('kind must be "note", "photo", or "treat".');
+  }
+  const note = optionalText(body, "note", MAX_NOTE_LENGTH);
+  const rawPhoto = body.photoDataUrl;
+  if (rawPhoto !== undefined && rawPhoto !== null && typeof rawPhoto !== "string") {
+    throw badRequest("photoDataUrl must be a string.");
+  }
+  const photoDataUrl = typeof rawPhoto === "string" && rawPhoto.length > 0 ? rawPhoto : null;
+  const treatId = parseOptionalUuid(body.treatId, "treatId") ?? null;
+
+  if (kind === "note" && !note) throw badRequest("A note is required for a note gift.");
+  if (kind === "photo" && !photoDataUrl) throw badRequest("A photo is required for a photo gift.");
+  if (kind === "treat" && !treatId) throw badRequest("treatId is required for a treat gift.");
+  if (kind !== "photo" && photoDataUrl) throw badRequest("Only photo gifts can include a photo.");
+
+  return {
+    room: body.room,
+    hotspotKey: body.hotspotKey,
+    kind: kind as GiftKind,
+    note,
+    photoDataUrl,
+    treatId,
+  };
+}
+
+export function parseFindGiftBody(raw: unknown): { giftId: string } {
+  const body = asBody(raw);
+  return { giftId: parseRequiredUuid(body.giftId, "giftId") };
+}
+
+// ---------------------------------------------------------------------------
+// Chapters
+
+export interface CreateChapterInput {
+  chapterType: HouseChapterType;
+  title: string;
+  startDate: Date;
+  endDate: Date | null;
+}
+
+export function parseCreateChapterBody(raw: unknown, timeZone = DEFAULT_DATE_TIMEZONE): CreateChapterInput {
+  const body = asBody(raw);
+  const chapterType = parseChapterType(body.chapterType);
+  const title = optionalText(body, "title", MAX_CHAPTER_TITLE_LENGTH) ?? defaultChapterTitle(chapterType);
+  const startDate =
+    body.startDate !== undefined && body.startDate !== null
+      ? parseTripDate(body.startDate, "startDate", timeZone)
+      : new Date();
+  const hasEnd = body.endDate !== undefined && body.endDate !== null && body.endDate !== "";
+  const endDate = hasEnd ? parseTripDate(body.endDate, "endDate", timeZone) : null;
+
+  if (!isEvergreenChapterType(chapterType) && !endDate) {
+    throw badRequest("endDate is required for countdown and next_trip chapters.");
+  }
+  if (endDate && endDate.getTime() <= startDate.getTime()) {
+    throw badRequest("End date must be after the start date.");
+  }
+  return { chapterType, title, startDate, endDate };
+}
+
+// ---------------------------------------------------------------------------
+// Vinyl song
+
+export type VinylSongInput = Pick<VinylSongRecord, "title" | "artist" | "url">;
+
+export function parseVinylSong(value: unknown): VinylSongInput | null {
+  if (value === null) return null;
+  const body = asBody(value);
+  const title = requiredText(body, "title", MAX_SONG_TITLE_LENGTH);
+  const artist = optionalText(body, "artist", MAX_SONG_ARTIST_LENGTH) ?? "";
+  const url = requiredText(body, "url", MAX_SONG_URL_LENGTH);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw badRequest("vinylSong.url must be a valid https URL.");
+  }
+  if (parsed.protocol !== "https:") {
+    throw badRequest("vinylSong.url must use https.");
+  }
+  return { title, artist, url: parsed.toString() };
 }
 
 // ---------------------------------------------------------------------------
 // Settings
 
 export interface SettingsInput {
+  /** Optional pet id when renaming a specific companion; defaults to starter duck. */
+  petId?: string;
   /** undefined = unchanged, null = clear. */
   petName?: string | null;
-  /** Display name of the signed-in partner. */
+  /** Display name of the signed-in member. */
   partnerName?: string;
-  /** IANA timezone of the signed-in partner. */
+  /** City label of the signed-in member. */
+  cityLabel?: string;
+  /** IANA timezone of the signed-in member. */
   timezone?: string;
+  /** Avatar key of the signed-in member. */
+  avatarKey?: AvatarKey;
+  houseName?: string;
+  relationshipType?: HouseRelationshipType;
+  chapterType?: HouseChapterType;
+  chapterTitle?: string;
   tripStartDate?: Date;
-  returnDate?: Date;
+  /** undefined = unchanged, null = clear (valid for evergreen chapters). */
+  returnDate?: Date | null;
+  /** undefined = unchanged, null = clear. */
+  vinylSong?: VinylSongInput | null;
 }
 
-/** Accepts `YYYY-MM-DD` (midnight in Montreal) or a full ISO timestamp. */
-export function parseTripDate(value: unknown, key: string): Date {
+/** Accepts `YYYY-MM-DD` (midnight in `timeZone`) or a full ISO timestamp. */
+export function parseTripDate(value: unknown, key: string, timeZone = DEFAULT_DATE_TIMEZONE): Date {
   if (typeof value !== "string" || value.length > 40) throw badRequest(`${key} must be a date.`);
-  if (isCycleDate(value)) return zonedTimeToUtc(value, ROOM_TIMEZONE);
+  if (isCycleDate(value)) {
+    const safeTz = isValidTimeZone(timeZone) ? timeZone : DEFAULT_DATE_TIMEZONE;
+    return zonedTimeToUtc(value, safeTz);
+  }
   if (!/^\d{4}-\d{2}-\d{2}T/.test(value)) throw badRequest(`${key} must be a YYYY-MM-DD date.`);
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) throw badRequest(`${key} must be a valid date.`);
   return date;
-}
-
-export function parseSettingsBody(raw: unknown): SettingsInput {
-  const body = asBody(raw);
-  const input: SettingsInput = {};
-
-  if ("petName" in body) input.petName = parsePetName(body.petName);
-  if (body.partnerName !== undefined) {
-    input.partnerName = requiredText(body, "partnerName", MAX_PARTNER_NAME_LENGTH);
-  }
-  if (body.timezone !== undefined) input.timezone = parseTimezone(body.timezone);
-  if (body.tripStartDate !== undefined) input.tripStartDate = parseTripDate(body.tripStartDate, "tripStartDate");
-  if (body.returnDate !== undefined) input.returnDate = parseTripDate(body.returnDate, "returnDate");
-
-  if (Object.keys(input).length === 0) throw badRequest("Nothing to update.");
-  return input;
 }
 
 function parseTimezone(tz: unknown): string {
@@ -302,6 +581,59 @@ function parseTimezone(tz: unknown): string {
     throw badRequest("timezone must be an IANA timezone like America/Toronto.");
   }
   return tz;
+}
+
+function parseAvatarKey(value: unknown): AvatarKey {
+  if (!isAvatarKey(value)) {
+    throw badRequest(`avatarKey must be one of: ${AVATAR_KEYS.join(", ")}.`);
+  }
+  return value;
+}
+
+export function parseSettingsBody(raw: unknown, memberTimeZone = DEFAULT_DATE_TIMEZONE): SettingsInput {
+  const body = asBody(raw);
+  const effectiveTz =
+    body.timezone !== undefined ? parseTimezone(body.timezone) : memberTimeZone;
+  const input: SettingsInput = {};
+
+  const petId = parseOptionalUuid(body.petId, "petId");
+  if (petId) input.petId = petId;
+  if ("petName" in body) input.petName = parsePetName(body.petName);
+  if (body.partnerName !== undefined) {
+    input.partnerName = requiredText(body, "partnerName", MAX_PARTNER_NAME_LENGTH);
+  }
+  if (body.cityLabel !== undefined) {
+    input.cityLabel = requiredText(body, "cityLabel", MAX_CITY_LABEL_LENGTH);
+  }
+  if (body.timezone !== undefined) input.timezone = effectiveTz;
+  if (body.avatarKey !== undefined) input.avatarKey = parseAvatarKey(body.avatarKey);
+  if (body.houseName !== undefined) {
+    input.houseName = requiredText(body, "houseName", MAX_HOUSE_NAME_LENGTH);
+  }
+  if (body.relationshipType !== undefined) {
+    input.relationshipType = parseRelationshipType(body.relationshipType);
+  }
+  if (body.chapterType !== undefined) {
+    input.chapterType = parseChapterType(body.chapterType);
+  }
+  if (body.chapterTitle !== undefined) {
+    input.chapterTitle = requiredText(body, "chapterTitle", MAX_CHAPTER_TITLE_LENGTH);
+  }
+  if (body.tripStartDate !== undefined) {
+    input.tripStartDate = parseTripDate(body.tripStartDate, "tripStartDate", effectiveTz);
+  }
+  if ("returnDate" in body) {
+    input.returnDate =
+      body.returnDate === null || body.returnDate === ""
+        ? null
+        : parseTripDate(body.returnDate, "returnDate", effectiveTz);
+  }
+  if ("vinylSong" in body) {
+    input.vinylSong = parseVinylSong(body.vinylSong);
+  }
+
+  if (Object.keys(input).length === 0) throw badRequest("Nothing to update.");
+  return input;
 }
 
 // ---------------------------------------------------------------------------
@@ -318,8 +650,16 @@ export interface PartnerProfileInput {
 export interface OnboardingInput extends PartnerProfileInput {
   partnerName: string;
   partnerCityLabel: string;
+  houseName: string;
+  relationshipType: HouseRelationshipType;
+  chapterType: HouseChapterType;
+  chapterTitle: string;
   tripStartDate: Date;
-  returnDate: Date;
+  returnDate: Date | null;
+  soloStart: boolean;
+  petName: string | null;
+  petCoat: string;
+  petTemperament: PetTemperament;
 }
 
 /** Collapses inner whitespace so names render cleanly in the room. */
@@ -342,11 +682,6 @@ function parseNewPasscode(value: unknown): string {
   if (value.length > MAX_NEW_PASSCODE_LENGTH) {
     throw badRequest(`Passcode must be at most ${MAX_NEW_PASSCODE_LENGTH} characters.`);
   }
-  return value;
-}
-
-function parseAvatarKey(value: unknown): AvatarKey {
-  if (!isAvatarKey(value)) throw badRequest('avatarKey must be "beanie" or "lily".');
   return value;
 }
 
@@ -374,12 +709,70 @@ export function parseOnboardingBody(raw: unknown): OnboardingInput {
   const partnerCityLabel = partnerCityBlank
     ? "Home"
     : cleanName(body, "partnerCityLabel", "Partner city", MAX_CITY_LABEL_LENGTH);
-  const tripStartDate = parseTripDate(body.tripStartDate, "tripStartDate");
-  const returnDate = parseTripDate(body.returnDate, "returnDate");
-  if (returnDate.getTime() <= tripStartDate.getTime()) {
+
+  const relationshipType =
+    body.relationshipType !== undefined ? parseRelationshipType(body.relationshipType) : "couple";
+  const chapterType =
+    body.chapterType !== undefined ? parseChapterType(body.chapterType) : "countdown";
+  const chapterTitle =
+    optionalText(body, "chapterTitle", MAX_CHAPTER_TITLE_LENGTH) ?? defaultChapterTitle(chapterType);
+  const houseName =
+    optionalText(body, "houseName", MAX_HOUSE_NAME_LENGTH) ?? `${profile.name}'s Homestead`;
+
+  const rawStart = body.tripStartDate ?? body.chapterStartDate;
+  const rawEnd = body.returnDate ?? body.chapterEndDate;
+  const tripStartDate =
+    rawStart !== undefined && rawStart !== null && rawStart !== ""
+      ? parseTripDate(rawStart, "tripStartDate", profile.timezone)
+      : new Date();
+  const hasEnd = rawEnd !== undefined && rawEnd !== null && rawEnd !== "";
+  const returnDate = hasEnd ? parseTripDate(rawEnd, "returnDate", profile.timezone) : null;
+
+  if (!isEvergreenChapterType(chapterType) && !returnDate) {
+    throw badRequest("Return date is required for countdown and next_trip chapters.");
+  }
+  if (returnDate && returnDate.getTime() <= tripStartDate.getTime()) {
     throw badRequest("Return date must be after the trip start date.");
   }
-  return { ...profile, partnerName, partnerCityLabel, tripStartDate, returnDate };
+
+  if (body.soloStart !== undefined && typeof body.soloStart !== "boolean") {
+    throw badRequest("soloStart must be a boolean.");
+  }
+  const soloStart = body.soloStart === true;
+  const petName = parsePetName(body.petName);
+  const duckCoats = SPECIES_CATALOG.duck.coats;
+  const petCoat =
+    body.petCoat === undefined || body.petCoat === null
+      ? duckCoats[0]!
+      : typeof body.petCoat === "string" && duckCoats.includes(body.petCoat)
+        ? body.petCoat
+        : (() => {
+            throw badRequest(`petCoat must be one of: ${duckCoats.join(", ")}.`);
+          })();
+  const petTemperament =
+    body.petTemperament === undefined || body.petTemperament === null
+      ? "bold"
+      : isPetTemperament(body.petTemperament)
+        ? body.petTemperament
+        : (() => {
+            throw badRequest(`petTemperament must be one of: ${PET_TEMPERAMENTS.join(", ")}.`);
+          })();
+
+  return {
+    ...profile,
+    partnerName,
+    partnerCityLabel,
+    houseName,
+    relationshipType,
+    chapterType,
+    chapterTitle,
+    tripStartDate,
+    returnDate,
+    soloStart,
+    petName,
+    petCoat,
+    petTemperament,
+  };
 }
 
 export const parseJoinInviteBody = parsePartnerProfile;
@@ -387,4 +780,55 @@ export const parseJoinInviteBody = parsePartnerProfile;
 /** Invite tokens are 24-char base64url strings; this only rejects obviously bad input. */
 export function isInviteTokenShape(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(value);
+}
+
+// ---------------------------------------------------------------------------
+// Memories query
+
+export type MemoriesFilter = "all" | "photos" | "prompts" | "moments";
+const MEMORIES_FILTERS: readonly MemoriesFilter[] = ["all", "photos", "prompts", "moments"];
+
+export interface MemoriesQuery {
+  filter: MemoriesFilter;
+  cursor: { createdAt: Date; id: string | null } | null;
+  limit: number;
+}
+
+export function parseMemoriesQuery(searchParams: URLSearchParams): MemoriesQuery {
+  const rawFilter = searchParams.get("filter") ?? "all";
+  if (!(MEMORIES_FILTERS as readonly string[]).includes(rawFilter)) {
+    throw badRequest(`filter must be one of: ${MEMORIES_FILTERS.join(", ")}.`);
+  }
+
+  const rawLimit = searchParams.get("limit");
+  let limit = 30;
+  if (rawLimit !== null && rawLimit !== "") {
+    const parsed = Number(rawLimit);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+      throw badRequest("limit must be an integer between 1 and 100.");
+    }
+    limit = parsed;
+  }
+
+  const rawCursor = searchParams.get("cursor");
+  let cursor: MemoriesQuery["cursor"] = null;
+  if (rawCursor) {
+    const [isoPart, idPart] = rawCursor.split("|");
+    const createdAt = isoPart ? new Date(isoPart) : new Date(Number.NaN);
+    if (Number.isNaN(createdAt.getTime())) throw badRequest("cursor is invalid.");
+    if (idPart !== undefined && idPart.length > 0 && !isUuid(idPart)) {
+      throw badRequest("cursor is invalid.");
+    }
+    cursor = { createdAt, id: idPart && idPart.length > 0 ? idPart : null };
+  }
+
+  return { filter: rawFilter as MemoriesFilter, cursor, limit };
+}
+
+export function parseSinceRev(searchParams: URLSearchParams): number | null {
+  const raw = searchParams.get("sinceRev");
+  if (raw === null || raw === "") return null;
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }

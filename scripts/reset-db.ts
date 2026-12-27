@@ -16,9 +16,9 @@ async function reset(): Promise<void> {
     throw new Error("Refusing to reset a production database without --force.");
   }
   await getDb().execute(
-    sql`truncate table activities, couple_state, quests, prompt_entries, room_items, milestones, partners restart identity cascade`,
+    sql`truncate table chapters, hidden_gifts, pantry_treats, house_milestones, house_items, prompt_entries, quests, activities, pets, house_members, houses restart identity cascade`,
   );
-  console.log("Database reset. Open /onboarding to set up a fresh room.");
+  console.log("Database reset. Open /onboarding to set up a fresh house.");
 }
 
 reset()
