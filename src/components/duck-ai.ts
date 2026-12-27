@@ -516,8 +516,8 @@ export const GARDEN_POIS: Record<
   "deck" | "pondEdge" | "pond" | "frontDeck" | "gardenLeftWindow" | "gardenRightWindow",
   RoomPoi
 > = {
-  deck: { id: "deck", x: 39.2, y: 37.8, facing: "right", kind: "floor" },
-  pondEdge: { id: "pondEdge", x: 42.2, y: 36.6, facing: "right", kind: "floor" },
+  deck: { id: "deck", x: 63.5, y: 39.2, facing: "left", kind: "floor" },
+  pondEdge: { id: "pondEdge", x: 44.8, y: 39.2, facing: "right", kind: "floor" },
   pond: { id: "pond", x: 55.03, y: 35.42, facing: "left", kind: "pond" },
   frontDeck: { id: "frontDeck", x: 50.0, y: 41.6, facing: "left", kind: "floor" },
   gardenLeftWindow: { id: "gardenLeftWindow", x: 39.5, y: 34.5, facing: "left", kind: "floor" },
@@ -1320,7 +1320,7 @@ export function chooseNextRoomBehavior(
         poi: "deck",
         target: clampToRoomFloor(GARDEN_POIS.deck, "garden", obstacles),
         arriveActivity: "idle",
-        arriveFacing: "right",
+        arriveFacing: "left",
       };
     }
     if (ctx.lastPoi !== "pond" && r < 0.35) {
@@ -1341,7 +1341,7 @@ export function chooseNextRoomBehavior(
       };
     }
     const candidates: RoamChoice[] = [
-      { poi: "deck", target: clampToRoomFloor(GARDEN_POIS.deck, "garden", obstacles), arriveActivity: "idle", arriveFacing: "right" },
+      { poi: "deck", target: clampToRoomFloor(GARDEN_POIS.deck, "garden", obstacles), arriveActivity: "idle", arriveFacing: "left" },
       { poi: "pondEdge", target: clampToRoomFloor(GARDEN_POIS.pondEdge, "garden", obstacles), arriveActivity: "gazing", arriveFacing: "right" },
       { poi: "frontDeck", target: clampToRoomFloor(GARDEN_POIS.frontDeck, "garden", obstacles), arriveActivity: "basking", arriveFacing: "left" },
       { poi: "gardenLeftWindow", target: clampToRoomFloor(GARDEN_POIS.gardenLeftWindow, "garden", obstacles), arriveActivity: "gazing", arriveFacing: "left" },

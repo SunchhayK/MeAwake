@@ -6,7 +6,8 @@ import {
   CLIENT_AVATAR_KEYS,
   avatarSrc,
 } from "@/components/avatar-paths";
-import { resolveRenderableWearables } from "@/components/PetActorView";
+import { defaultPetSpawnPoint } from "@/components/pet-ai";
+import { duckCoatFilter, petImmersionClipPath, resolveRenderableWearables } from "@/components/PetActorView";
 import {
   ANNEX_IMAGE,
   COTTAGE_IMAGE,
@@ -15,6 +16,8 @@ import {
   HAT_FIT,
   HAT_KINDS,
   PET_SIZE_PCT,
+  SHELF_ANCHORS,
+  SOUVENIR_REACTIONS,
   SPECIES_COSMETIC_FIT,
   decorHitboxPct,
   decorItemAnchor,
@@ -258,8 +261,12 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
   });
 
   it("uses deeper flower_crown sink for duck and orders neckwear under headwear", () => {
+    expect(SPECIES_COSMETIC_FIT.cat.headScale).toBe(0.88);
+    expect(SPECIES_COSMETIC_FIT.corgi.headScale).toBe(0.88);
+    expect(HAT_FIT.flower_crown).toMatchObject({ scale: 1.14, anchor: 0.68, sink: 0.14 });
+
     const duckCrownTop = parsePct(petHatStyle("duck", "teen", "idle", "flower_crown")!.top);
-    const duckCrownExpectedBase = (34 + 0.14 * 86 - 0.76 * (86 * 1.02 * 1.04)) / 256 * 100;
+    const duckCrownExpectedBase = ((34 + 0.22 * 86 - 0.68 * (86 * 1.14 * 1.04)) / 256) * 100;
     expect(duckCrownTop).toBeCloseTo(duckCrownExpectedBase, 3);
 
     const ordered = sortWearablesForRender([
@@ -282,6 +289,54 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
       { id: "n1", assetPath: HAT_ASSETS.scarf },
     ]);
     expect(asleep.map((w) => w.kind)).toEqual(["beret"]);
+  });
+
+  it("uses negative top/side immersion clip paths and duck coat filters without clipping tall hats", () => {
+    expect(petImmersionClipPath(true, false)).toBe("inset(-75% -40% 22% -40%)");
+    expect(petImmersionClipPath(false, true)).toBe("inset(-75% -40% 28% -40%)");
+    expect(petImmersionClipPath(false, false)).toBeUndefined();
+
+    // Tallest duck headwear (chef, crown, beanie, sprout, flower_crown, beret) sits well below -75%.
+    for (const kind of ["chef", "crown", "beanie", "sprout", "flower_crown", "beret"] as const) {
+      const topPct = parsePct(petHatStyle("duck", "adult", "idle", kind)!.top);
+      expect(topPct, `duck adult ${kind} top`).toBeGreaterThan(-75);
+    }
+
+    expect(duckCoatFilter("duck", "cream")).toBe("brightness(1.06) saturate(0.68)");
+    expect(duckCoatFilter("duck", "mallard")).toBe("hue-rotate(16deg) saturate(1.12) contrast(1.03)");
+    expect(duckCoatFilter("duck", "butter")).toBeUndefined();
+    expect(duckCoatFilter("cat", "cream")).toBeUndefined();
+  });
+
+  it("keeps updated decor/shelf anchors and neutral souvenir copy", () => {
+    expect(DECOR_SLOT_ANCHORS["loft:wall_left"]).toMatchObject({ x: 31.0, bottom: 48.8 });
+    expect(DECOR_SLOT_ANCHORS["loft:wall_right"]).toMatchObject({ x: 69.2, bottom: 50.8 });
+    expect(DECOR_SLOT_ANCHORS["courtyard:wall_fence_left"]).toMatchObject({ x: 36.2, bottom: 77.6 });
+    expect(DECOR_SLOT_ANCHORS["kitchen:floor_left"]).toMatchObject({ x: 41.8, bottom: 63.0 });
+    expect(DECOR_SLOT_ANCHORS["observatory:rug"]).toMatchObject({ x: 49.8, bottom: 36.3, size: 19.0 });
+    expect(decorItemAnchor("observatory", "rug", "decor_star_rug")).toMatchObject({
+      x: 49.8,
+      bottom: 36.3,
+      size: 19.0,
+    });
+    expect(DECOR_SLOT_ANCHORS["observatory:wall_railing"]).toMatchObject({ x: 64.2, bottom: 25.0, size: 10.4 });
+    expect(DECOR_SLOT_ANCHORS["garden:floor_left"]).toMatchObject({ x: 37.0, bottom: 36.0 });
+    expect(DECOR_SLOT_ANCHORS["garden:floor_front"]).toMatchObject({ x: 52.5, bottom: 42.6 });
+    expect(SHELF_ANCHORS.map((s) => ({ x: s.x, bottom: s.bottom, size: s.size }))).toEqual([
+      { x: 39.2, bottom: 71.5, size: 4.3 },
+      { x: 42.1, bottom: 70.7, size: 4.3 },
+      { x: 45.0, bottom: 69.9, size: 4.3 },
+      { x: 47.9, bottom: 69.1, size: 4.3 },
+    ]);
+    expect(SOUVENIR_REACTIONS.souvenir_bagel?.line).toBe("Still warm from the bakery! 🥯");
+    expect(SOUVENIR_REACTIONS.souvenir_maple_leaf?.line).toBe("Crisp autumn keepsake 🍁");
+    expect(SOUVENIR_REACTIONS.souvenir_mini_poutine?.line).toBe("Squeaky cheese curds! 🍟");
+    expect(defaultPetSpawnPoint("duck", "living")).toEqual({ x: 50.5, y: 84.8 });
+    expect(defaultPetSpawnPoint("bunny", "living")).toEqual({ x: 59.0, y: 83.4 });
+    expect(defaultPetSpawnPoint("cat", "loft")).toEqual({ x: 46.5, y: 58.6 });
+    expect(defaultPetSpawnPoint("frog", "garden")).toEqual({ x: 63.5, y: 39.2 });
+    expect(defaultPetSpawnPoint("corgi", "living")).toEqual({ x: 45.0, y: 86.2 });
+    expect(defaultPetSpawnPoint("corgi", "courtyard")).toEqual({ x: 45.0, y: 86.2 });
   });
 
   it("keeps legacy duck helpers backwards-compatible", () => {

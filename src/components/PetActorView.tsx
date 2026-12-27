@@ -122,6 +122,28 @@ function DuckSleepEyelids({ spec }: { spec: SleepEyelidSpec }) {
 }
 
 /**
+ * Clip path for duck immersion in the 3F pond or 1F straw bed.
+ * Negative top/side insets clip only the submerged bottom pixels while keeping
+ * tall headwear (chef hat, crown, beanie, sprout, flower crown, beret) intact.
+ */
+export function petImmersionClipPath(inPond: boolean, inBed: boolean): string | undefined {
+  if (inBed) return "inset(-75% -40% 28% -40%)";
+  if (inPond) return "inset(-75% -40% 22% -40%)";
+  return undefined;
+}
+
+/**
+ * Subtle CSS filter applied only to the duck base sprite (never wearables) so
+ * cream and mallard coats read distinctly from the default butter coat.
+ */
+export function duckCoatFilter(species: PetSpecies, coat?: string | null): string | undefined {
+  if (species !== "duck") return undefined;
+  if (coat === "cream") return "brightness(1.06) saturate(0.68)";
+  if (coat === "mallard") return "hue-rotate(16deg) saturate(1.12) contrast(1.03)";
+  return undefined;
+}
+
+/**
  * Reusable pixel-art actor for any MeAwake pet (Duck, Cat, Bunny, Frog, Corgi).
  * Uses `overflow-visible` so tall hats sit cleanly above the 256x256 frame.
  */
@@ -180,6 +202,9 @@ export function PetActorView({
 
   const wearables = resolveRenderableWearables(species, effectiveStage, pose, equippedHats, hatching);
   const label = ariaLabel ?? (isEgg ? "Tap or rub the egg" : `Pet ${name ?? species}`);
+  const immersionClip =
+    species === "duck" ? petImmersionClipPath(isSwimming, isNapping) : undefined;
+  const baseCoatFilter = duckCoatFilter(species, coat);
 
   return (
     <div
@@ -207,10 +232,10 @@ export function PetActorView({
         style={
           species === "duck" && isNapping
             ? reducedMotion
-              ? { transform: "translateY(15%) scale(0.92, 0.80)", clipPath: "inset(0 0 22% 0)" }
-              : { clipPath: "inset(0 0 22% 0)" }
-            : species === "duck" && isSwimming
-              ? { clipPath: "inset(0 0 22% 0)" }
+              ? { transform: "translateY(15%) scale(0.92, 0.80)", clipPath: immersionClip }
+              : { clipPath: immersionClip }
+            : immersionClip
+              ? { clipPath: immersionClip }
               : undefined
         }
       >
@@ -228,7 +253,7 @@ export function PetActorView({
             className={`mw-no-callout pixelated absolute inset-0 h-full w-full select-none ${
               hibernating && sleepy ? "saturate-[.75]" : ""
             }`}
-            style={{ WebkitTouchCallout: "none" }}
+            style={{ WebkitTouchCallout: "none", filter: baseCoatFilter }}
           />
           {sleepEyelids ? <DuckSleepEyelids spec={sleepEyelids} /> : null}
           {wearables.map((w) => (

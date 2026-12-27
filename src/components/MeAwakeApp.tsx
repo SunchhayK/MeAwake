@@ -72,7 +72,7 @@ const SHEET_META: Record<HouseSheetKind, { title: string; icon: string }> = {
   quests: { title: "Calendar & Quests", icon: "📅" },
   pet: { title: "Companions", icon: "🐥" },
   adoption: { title: "Adoption Basket", icon: "🧺" },
-  pantry: { title: "Pantry & Feast", icon: "🍳" },
+  pantry: { title: "Pantry & Feast", icon: "🧺" },
   gifts: { title: "Hidden Gifts", icon: "🎁" },
 };
 
@@ -124,6 +124,7 @@ export function MeAwakeApp() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const didInitialScrollRef = useRef(false);
   const revisionRef = useRef<number | null>(null);
+  const lastSyncTokenRef = useRef<string | null>(null);
   const prevPetRoomsRef = useRef<Map<string, RoomId>>(new Map());
   const inFlightMoveRef = useRef(0);
   const floorRatiosRef = useRef<Record<RoomId, number>>({
@@ -195,6 +196,7 @@ export function MeAwakeApp() {
 
   const syncPetRoomTracking = useCallback((next: RoomStateResponse) => {
     revisionRef.current = next.house?.revision ?? null;
+    lastSyncTokenRef.current = next.house?.syncToken ?? null;
     const map = new Map<string, RoomId>();
     for (const p of next.pets) {
       map.set(p.id, p.isStarter && p.stage === "egg" ? "living" : p.room);
@@ -264,17 +266,39 @@ export function MeAwakeApp() {
     [router],
   );
 
-  // Lightweight revision polling: skips React state updates when `?sinceRev=` matches!
+  // Composite syncToken / revision polling with stale-revision guard.
   const load = useCallback(async () => {
     const moveVersionAtStart = inFlightMoveRef.current;
+    const token = lastSyncTokenRef.current;
     const rev = revisionRef.current;
-    const url = rev !== null ? `/api/room?sinceRev=${rev}` : "/api/room";
+    const url = token
+      ? `/api/room?sinceToken=${encodeURIComponent(token)}`
+      : rev !== null
+        ? `/api/room?sinceRev=${rev}`
+        : "/api/room";
     try {
       const data = await apiRequest<RoomStateResponse | RoomUnchangedResponse>(url);
       if (inFlightMoveRef.current !== moveVersionAtStart) return;
-      if ("unchanged" in data && data.unchanged) return;
+      if ("unchanged" in data && data.unchanged) {
+        if (typeof data.revision === "number") revisionRef.current = data.revision;
+        if (data.syncToken) lastSyncTokenRef.current = data.syncToken;
+        return;
+      }
 
       const next = data as RoomStateResponse;
+      const nextRev = next.house?.revision;
+      const nextToken = next.house?.syncToken ?? null;
+      const prevRev = revisionRef.current;
+      const prevToken = lastSyncTokenRef.current;
+      if (
+        typeof nextRev === "number" &&
+        prevRev !== null &&
+        nextRev < prevRev &&
+        !(nextToken !== null && prevToken !== null && nextToken !== prevToken)
+      ) {
+        return;
+      }
+
       const prevMap = prevPetRoomsRef.current;
       if (prevMap.size > 0) {
         const other = next.currentPartner.slug === "you" ? next.partners.partner : next.partners.you;
@@ -743,75 +767,73 @@ export function MeAwakeApp() {
             {/* Pending Invite Pill */}
             {room.pendingInvite ? <PendingInvitePill invite={room.pendingInvite} /> : null}
 
-            {/* Compact Floating Top-Right Wing Switcher Pill (+ Both Wings toggle on >= 900px) */}
-            {!decorateMode ? (
-              <div
-                data-wing-switcher="true"
-                className={`absolute right-2.5 z-30 flex items-center gap-1 rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/92 p-0.5 shadow-[0_2px_0_var(--color-ink)] backdrop-blur-[2px] ${
-                  room.pendingInvite ? "top-[calc(52px+var(--safe-top))]" : "top-[calc(8px+var(--safe-top))]"
-                }`}
-              >
-                {!sideBySide ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (activeWing !== "cottage") {
-                          playDoorStep();
-                          setActiveWing("cottage");
-                        }
-                      }}
-                      aria-pressed={activeWing === "cottage"}
-                      className={`relative cursor-pointer rounded-full px-2 py-1 text-[10px] font-extrabold whitespace-nowrap transition ${
-                        activeWing === "cottage" ? "bg-butter text-ink border border-ink" : "text-ink/70 hover:text-ink"
-                      }`}
-                    >
-                      🏡 Cottage
-                      {activeWing !== "cottage" && wingAlerts.cottage ? (
-                        <span aria-hidden="true" className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full border border-ink bg-terracotta" />
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (activeWing !== "annex") {
-                          playDoorStep();
-                          setActiveWing("annex");
-                        }
-                      }}
-                      aria-pressed={activeWing === "annex"}
-                      className={`relative cursor-pointer rounded-full px-2 py-1 text-[10px] font-extrabold whitespace-nowrap transition ${
-                        activeWing === "annex" ? "bg-butter text-ink border border-ink" : "text-ink/70 hover:text-ink"
-                      }`}
-                    >
-                      🌻 Yard &amp; Annex
-                      {activeWing !== "annex" && wingAlerts.annex ? (
-                        <span aria-hidden="true" className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full border border-ink bg-terracotta" />
-                      ) : null}
-                    </button>
-                  </>
-                ) : null}
-                {isWide ? (
+            {/* Compact Floating Top-Right Wing Switcher Pill (+ Both Wings toggle on >= 900px; stays visible in decorateMode on mobile) */}
+            <div
+              data-wing-switcher="true"
+              className={`absolute right-2.5 z-30 flex items-center gap-1 rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/92 p-0.5 shadow-[0_2px_0_var(--color-ink)] backdrop-blur-[2px] ${
+                room.pendingInvite ? "top-[calc(52px+var(--safe-top))]" : "top-[calc(8px+var(--safe-top))]"
+              }`}
+            >
+              {!sideBySide ? (
+                <>
                   <button
                     type="button"
-                    data-toggle-side-by-side="true"
                     onClick={() => {
-                      playTap();
-                      setSideBySidePref((p) => !p);
+                      if (activeWing !== "cottage") {
+                        playDoorStep();
+                        setActiveWing("cottage");
+                      }
                     }}
-                    className="cursor-pointer rounded-full border border-ink/40 bg-sage/60 px-2 py-1 text-[10px] font-extrabold whitespace-nowrap text-ink hover:bg-sage"
+                    aria-pressed={activeWing === "cottage"}
+                    className={`relative cursor-pointer rounded-full px-2 py-1 text-[10px] font-extrabold whitespace-nowrap transition ${
+                      activeWing === "cottage" ? "bg-butter text-ink border border-ink" : "text-ink/70 hover:text-ink"
+                    }`}
                   >
-                    {sideBySide ? "Single Wing" : "Both Wings"}
+                    🏡 Cottage
+                    {activeWing !== "cottage" && wingAlerts.cottage ? (
+                      <span aria-hidden="true" className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full border border-ink bg-terracotta" />
+                    ) : null}
                   </button>
-                ) : null}
-              </div>
-            ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeWing !== "annex") {
+                        playDoorStep();
+                        setActiveWing("annex");
+                      }
+                    }}
+                    aria-pressed={activeWing === "annex"}
+                    className={`relative cursor-pointer rounded-full px-2 py-1 text-[10px] font-extrabold whitespace-nowrap transition ${
+                      activeWing === "annex" ? "bg-butter text-ink border border-ink" : "text-ink/70 hover:text-ink"
+                    }`}
+                  >
+                    🌻 Yard &amp; Annex
+                    {activeWing !== "annex" && wingAlerts.annex ? (
+                      <span aria-hidden="true" className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full border border-ink bg-terracotta" />
+                    ) : null}
+                  </button>
+                </>
+              ) : null}
+              {isWide ? (
+                <button
+                  type="button"
+                  data-toggle-side-by-side="true"
+                  onClick={() => {
+                    playTap();
+                    setSideBySidePref((p) => !p);
+                  }}
+                  className="cursor-pointer rounded-full border border-ink/40 bg-sage/60 px-2 py-1 text-[10px] font-extrabold whitespace-nowrap text-ink hover:bg-sage"
+                >
+                  {sideBySide ? "Single Wing" : "Both Wings"}
+                </button>
+              ) : null}
+            </div>
 
             {/* Contextual Armed Pantry Treat Toss Banner */}
             {armedTreatId ? (
               <div className="absolute bottom-[calc(12px+var(--safe-bottom))] left-1/2 z-30 flex -translate-x-1/2 animate-[mw-pop-in_.2s_ease-out] items-center gap-2 rounded-full border-2 border-ink bg-butter/95 px-3 py-1.5 shadow-[0_3px_0_var(--color-ink)]">
                 <span className="text-[11px] font-extrabold whitespace-nowrap text-ink">
-                  🧺 Tap or drag on any floor to toss treat!
+                  🎯 Drag anywhere on a floor to toss your treat!
                 </span>
                 <button
                   type="button"
@@ -1015,6 +1037,10 @@ export function MeAwakeApp() {
                 <PantryFeastSheet
                   room={room}
                   selectedPetId={selectedPet?.id ?? null}
+                  onArmTreat={(treatId: string) => {
+                    setSheet(null);
+                    setArmedTreatId(treatId);
+                  }}
                   onMutation={handleSheetMutation}
                   onAuthError={handleAuthError}
                   onClose={() => setSheet(null)}

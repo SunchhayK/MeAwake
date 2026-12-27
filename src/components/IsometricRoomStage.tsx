@@ -91,6 +91,7 @@ import {
   advanceRoomTransfer,
   applyPetSeparation,
   choosePetRoomBehavior,
+  defaultPetSpawnPoint,
   nextPairSceneDelayMs,
   pickPairScene,
   planRoomTransfer,
@@ -208,7 +209,7 @@ export const STACKED_FLOOR_ORDER: readonly FloorOrderEntry[] = [
 /** Top-to-bottom East Wing (`annex`) floor order. */
 export const ANNEX_FLOOR_ORDER: readonly FloorOrderEntry[] = [
   { id: "observatory", floor: "3F", name: "Roof Deck", icon: "🔭", zStack: 3 },
-  { id: "kitchen", floor: "2F", name: "Pantry", icon: "🍳", zStack: 2 },
+  { id: "kitchen", floor: "2F", name: "Pantry", icon: "🧺", zStack: 2 },
   { id: "courtyard", floor: "1F", name: "Courtyard", icon: "🌻", zStack: 1 },
 ];
 
@@ -247,7 +248,7 @@ const GIFT_HOTSPOT_COORDS: Readonly<Record<string, Point>> = {
   // West Wing: 2F Loft
   "loft:desk": { x: 34.0, y: 54.0 },
   "loft:corkboard": { x: 43.5, y: 46.2 },
-  "loft:trunk": { x: 49.5, y: 51.8 },
+  "loft:trunk": { x: 55.2, y: 48.2 },
   "loft:map": { x: 57.0, y: 46.5 },
   "loft:skylight": { x: 32.0, y: 46.0 },
   "loft:window": { x: 67.0, y: 47.2 },
@@ -494,6 +495,7 @@ interface WingLayoutCache {
   badges: Array<{ id: string; rect: BoxRect; el: HTMLElement }>;
   bowlPipsRect: BoxRect | null;
   bowlRect: BoxRect | null;
+  rightFrontDecorRect: BoxRect | null;
   bubbleW: number;
   bubbleH: number;
   plateW: number;
@@ -511,6 +513,7 @@ function emptyLayoutCache(): WingLayoutCache {
     badges: [],
     bowlPipsRect: null,
     bowlRect: null,
+    rightFrontDecorRect: null,
     bubbleW: 0,
     bubbleH: 0,
     plateW: 86,
@@ -856,6 +859,8 @@ export function IsometricRoomStage({
   activeWingRef.current = activeWing;
   const sideBySideRef = useRef(sideBySide);
   sideBySideRef.current = sideBySide;
+  const armedTreatIdRef = useRef<string | null>(armedTreatId);
+  armedTreatIdRef.current = armedTreatId;
 
   const wingWrapRefs = useRef<Record<WingId, HTMLDivElement | null>>({ cottage: null, annex: null });
   const wingPlaneRefs = useRef<Record<WingId, HTMLDivElement | null>>({ cottage: null, annex: null });
@@ -914,14 +919,15 @@ export function IsometricRoomStage({
   const nextPairSceneAtRef = useRef<number>(Date.now() + PAIR_SCENE_INTERVAL_MIN_MS);
   const lastSepAtRef = useRef<number>(0);
 
-  // Seed initial motion states for any newly adopted pets (deterministic staggered spots so zero overlap)
+  // Seed initial motion states for any newly adopted pets (well-spaced clear of furniture)
   const [petVisualUi, setPetVisualUi] = useState<Record<string, PetVisualUi>>(() => {
     const out: Record<string, PetVisualUi> = {};
+    const roomCounts = new Map<RoomId, number>();
     allPets.forEach((pet, idx) => {
       const r: RoomId = pet.isStarter && pet.stage === "egg" ? "living" : pet.room;
-      const base = roomHomePoint(r);
-      const offsetX = idx === 0 ? 0 : (idx % 2 === 0 ? -1 : 1) * (5 + (idx % 3) * 2.5);
-      const startPos = clampToRoomFloor({ x: base.x + offsetX, y: base.y }, r);
+      const indexInRoom = roomCounts.get(r) ?? 0;
+      roomCounts.set(r, indexInRoom + 1);
+      const startPos = defaultPetSpawnPoint(pet.species, r, indexInRoom, obstaclesByRoomRef.current[r]);
       const st = createInitialDuckState(startPos);
       motionsRef.current.set(pet.id, st);
       petRoomsRef.current.set(pet.id, r);
@@ -941,8 +947,11 @@ export function IsometricRoomStage({
     for (const pet of allPets) {
       if (!motionsRef.current.has(pet.id)) {
         const r: RoomId = pet.isStarter && pet.stage === "egg" ? "living" : pet.room;
-        const base = roomHomePoint(r);
-        const startPos = clampToRoomFloor({ x: base.x + (Math.random() - 0.5) * 10, y: base.y }, r, obstaclesByRoomRef.current[r]);
+        let existingInRoom = 0;
+        for (const roomVal of petRoomsRef.current.values()) {
+          if (roomVal === r) existingInRoom += 1;
+        }
+        const startPos = defaultPetSpawnPoint(pet.species, r, existingInRoom, obstaclesByRoomRef.current[r]);
         const st = createInitialDuckState(startPos);
         motionsRef.current.set(pet.id, st);
         petRoomsRef.current.set(pet.id, r);
@@ -1301,7 +1310,17 @@ export function IsometricRoomStage({
         const el = plane.querySelector<HTMLElement>(selector);
         if (!el) continue;
         const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) badges.push({ id, rect: toRel(r), el });
+        if (r.width > 0 && r.height > 0) {
+          const rel = toRel(r);
+          badges.push({
+            id,
+            rect:
+              id === "envelope"
+                ? { left: rel.left - 4, top: rel.top - 4, right: rel.right + 4, bottom: rel.bottom + 4 }
+                : rel,
+            el,
+          });
+        }
       }
     }
 
@@ -1309,6 +1328,13 @@ export function IsometricRoomStage({
     const pipsRect = pipsEl ? toRel(pipsEl.getBoundingClientRect()) : null;
     const bowlEl = wing === "cottage" ? bowlBtnRef.current : null;
     const bowlRect = bowlEl ? toRel(bowlEl.getBoundingClientRect()) : null;
+    const rightFrontDecorEl =
+      wing === "cottage"
+        ? plane.querySelector<HTMLElement>('[data-decor-slot="living:floor_right_front"]')
+        : null;
+    const rightFrontDecorRect = rightFrontDecorEl
+      ? toRel(rightFrontDecorEl.getBoundingClientRect())
+      : null;
     const prev = layoutCachesRef.current[wing];
     const selWing = wingForRoom(petRoomsRef.current.get(selectedPetIdRef.current) ?? "living");
     const bEl = selWing === wing ? bubbleRef.current : null;
@@ -1324,6 +1350,10 @@ export function IsometricRoomStage({
       badges,
       bowlPipsRect: pipsRect && pipsRect.right > pipsRect.left ? pipsRect : null,
       bowlRect: bowlRect && bowlRect.right > bowlRect.left ? bowlRect : null,
+      rightFrontDecorRect:
+        rightFrontDecorRect && rightFrontDecorRect.right > rightFrontDecorRect.left
+          ? rightFrontDecorRect
+          : null,
       bubbleW: bEl && bEl.offsetWidth > 0 ? bEl.offsetWidth : prev.bubbleW,
       bubbleH: bEl && bEl.offsetHeight > 0 ? bEl.offsetHeight : prev.bubbleH,
       plateW: pEl && pEl.offsetWidth > 0 ? pEl.offsetWidth : prev.plateW,
@@ -1389,11 +1419,22 @@ export function IsometricRoomStage({
         const plateW = cache.plateW || 86;
         const plateH = cache.plateH || 24;
         let plateLeft = Math.max(6, Math.min(cache.wrapW - plateW - 6, centerX - plateW / 2));
-        const plateTop = Math.max(8, Math.min(cache.wrapH - plateH - 4, boxBottomY + boxH * 0.01));
+        let plateTop = Math.max(8, Math.min(cache.wrapH - plateH - 4, boxBottomY + boxH * 0.01));
         if (r === "living" && cache.bowlRect) {
           const br = cache.bowlRect;
           if (plateTop < br.bottom + 2 && plateTop + plateH > br.top - 2 && plateLeft < br.right + 4 && plateLeft + plateW > br.left - 2) {
             plateLeft = Math.max(6, Math.min(cache.wrapW - plateW - 6, br.right + 4));
+          }
+        }
+        if (r === "living" && cache.rightFrontDecorRect) {
+          const dr = cache.rightFrontDecorRect;
+          if (plateTop < dr.bottom + 2 && plateTop + plateH > dr.top - 2 && plateLeft < dr.right + 4 && plateLeft + plateW > dr.left - 2) {
+            const nudgedLeft = dr.left - plateW - 4;
+            if (nudgedLeft >= 6) {
+              plateLeft = Math.min(cache.wrapW - plateW - 6, nudgedLeft);
+            } else {
+              plateTop = Math.max(8, Math.min(plateTop, dr.top - plateH - 4));
+            }
           }
         }
         const plateEl = plateRef.current;
@@ -1903,6 +1944,7 @@ export function IsometricRoomStage({
     couple.petLevel,
     couple.isRadiant,
     promptPending,
+    furnitureByWing.cottage,
     questCounts.dailyDone,
     questCounts.dailyTotal,
     measureWingLayout,
@@ -2405,7 +2447,7 @@ export function IsometricRoomStage({
       return selUi?.activity === "swimming" ? "*splash splash!* Floating in the pond! 💧" : "Tap the pond for a swim! 🦆";
     }
     if (selVisualRoom === "courtyard") return "Sunny yard! Check mailbox or lawn 🌻";
-    if (selVisualRoom === "kitchen") return `Pantry has ${pantryTreats.length} treat${pantryTreats.length === 1 ? "" : "s"}! 🍳`;
+    if (selVisualRoom === "kitchen") return `Pantry has ${pantryTreats.length} treat${pantryTreats.length === 1 ? "" : "s"}! 🧺`;
     if (selVisualRoom === "observatory") return "Tap the telescope to view chapters! 🔭";
     if (selUi?.activity === "napping") return "*soft snores in the straw bed* zZz";
     if (latestPartnerNote) return `${latestPartnerNote.partnerName}: “${latestPartnerNote.note}”`;
@@ -2449,6 +2491,66 @@ export function IsometricRoomStage({
     [commitPetUi, onPet, sayLocal, schedulePetRoam, spawnPetHearts, stopEating, triggerPetHappy],
   );
 
+  const handleTreatDropOnFloor = useCallback(
+    (wing: WingId, floorId: RoomId, raw: Point, treatId: string | null) => {
+      const obstacles = getActiveObstacles({
+        room: floorId,
+        hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+        includeBed: false,
+        extraObstacles: obstaclesByRoomRef.current[floorId],
+      });
+      const landing = clampToRoomFloor(raw, floorId, obstacles);
+      const id = Date.now() + Math.random();
+      setTossedTreat({ id, wing, x: landing.x, y: landing.y });
+      playChirp();
+
+      // Choose nearest hatched pet on that floor (or selected pet if none on that floor)
+      const candidates = allPetsRef.current.filter(
+        (p) => (petRoomsRef.current.get(p.id) ?? p.room) === floorId && !(p.isStarter && isStarterEggRef.current),
+      );
+      let eater = candidates[0] ?? selectedPet;
+      if (candidates.length > 1) {
+        let bestDist = Infinity;
+        for (const c of candidates) {
+          const m = motionsRef.current.get(c.id);
+          if (!m) continue;
+          const d = visualDistance(m.pos, landing);
+          if (d < bestDist) {
+            bestDist = d;
+            eater = c;
+          }
+        }
+      }
+      if (!eater || (eater.isStarter && isStarterEggRef.current)) return;
+
+      const treatObj = treatId ? pantryTreats.find((t) => t.id === treatId) : null;
+      sayLocal(
+        treatObj
+          ? `Tossed ${TREAT_META[treatObj.treatType].label} to ${petLabel(eater)}! 🧺`
+          : `Ooh! A tossed treat for ${petLabel(eater)}! 🌾`,
+      );
+      if ((petRoomsRef.current.get(eater.id) ?? eater.room) !== floorId) {
+        requestMovePet(eater.id, floorId, { kind: "walk", point: landing, arriveActivity: "eating" });
+        return;
+      }
+      commandPetWalk(
+        eater.id,
+        landing,
+        {
+          room: floorId,
+          speed: RUN_SPEED,
+          onArrive: "eating",
+          arriveFacing: landing.x >= (motionsRef.current.get(eater.id)?.pos.x ?? 50) ? "right" : "left",
+          targetPoi: null,
+          treatPos: { x: landing.x, y: landing.y - 0.8 },
+          treatId,
+        },
+        true,
+      );
+    },
+    [commandPetWalk, pantryTreats, requestMovePet, sayLocal, selectedPet],
+  );
+
   const handlePetSimpleTap = useCallback(
     (pet: PetDTO, tapWingX?: number) => {
       const count = (tapCountRef.current.get(pet.id) ?? 0) + 1;
@@ -2467,9 +2569,10 @@ export function IsometricRoomStage({
 
       const cur = motionsRef.current.get(pet.id);
       const curRoom = petRoomsRef.current.get(pet.id) ?? pet.room;
-      if (armedTreatId) {
+      const activeTreatId = armedTreatIdRef.current;
+      if (activeTreatId) {
         const curPos = motionsRef.current.get(pet.id)?.pos ?? roomHomePoint(curRoom);
-        handleTreatDropOnFloor(wingForRoom(curRoom), curRoom, curPos, armedTreatId);
+        handleTreatDropOnFloor(wingForRoom(curRoom), curRoom, curPos, activeTreatId);
         return;
       }
       if (cur && !cur.isClimbing && !cur.inBed && !cur.inPond && tapWingX !== undefined) {
@@ -2571,9 +2674,11 @@ export function IsometricRoomStage({
       onPet();
     },
     [
+      armedTreatId,
       catFlashback,
       commandPetWalk,
       commitPetUi,
+      handleTreatDropOnFloor,
       hiddenGifts,
       house?.feastTray,
       house?.weather?.partner,
@@ -2706,66 +2811,6 @@ export function IsometricRoomStage({
     }
   }, []);
 
-  const handleTreatDropOnFloor = useCallback(
-    (wing: WingId, floorId: RoomId, raw: Point, treatId: string | null) => {
-      const obstacles = getActiveObstacles({
-        room: floorId,
-        hasSuitcase: floorId === "living" && showSuitcaseRef.current,
-        includeBed: false,
-        extraObstacles: obstaclesByRoomRef.current[floorId],
-      });
-      const landing = clampToRoomFloor(raw, floorId, obstacles);
-      const id = Date.now() + Math.random();
-      setTossedTreat({ id, wing, x: landing.x, y: landing.y });
-      playChirp();
-
-      // Choose nearest hatched pet on that floor (or selected pet if none on that floor)
-      const candidates = allPetsRef.current.filter(
-        (p) => (petRoomsRef.current.get(p.id) ?? p.room) === floorId && !(p.isStarter && isStarterEggRef.current),
-      );
-      let eater = candidates[0] ?? selectedPet;
-      if (candidates.length > 1) {
-        let bestDist = Infinity;
-        for (const c of candidates) {
-          const m = motionsRef.current.get(c.id);
-          if (!m) continue;
-          const d = visualDistance(m.pos, landing);
-          if (d < bestDist) {
-            bestDist = d;
-            eater = c;
-          }
-        }
-      }
-      if (!eater || (eater.isStarter && isStarterEggRef.current)) return;
-
-      const treatObj = treatId ? pantryTreats.find((t) => t.id === treatId) : null;
-      sayLocal(
-        treatObj
-          ? `Tossed ${TREAT_META[treatObj.treatType].label} to ${petLabel(eater)}! 🧺`
-          : `Ooh! A tossed treat for ${petLabel(eater)}! 🌾`,
-      );
-      if ((petRoomsRef.current.get(eater.id) ?? eater.room) !== floorId) {
-        requestMovePet(eater.id, floorId, { kind: "walk", point: landing, arriveActivity: "eating" });
-        return;
-      }
-      commandPetWalk(
-        eater.id,
-        landing,
-        {
-          room: floorId,
-          speed: RUN_SPEED,
-          onArrive: "eating",
-          arriveFacing: landing.x >= (motionsRef.current.get(eater.id)?.pos.x ?? 50) ? "right" : "left",
-          targetPoi: null,
-          treatPos: { x: landing.x, y: landing.y - 0.8 },
-          treatId,
-        },
-        true,
-      );
-    },
-    [commandPetWalk, pantryTreats, requestMovePet, sayLocal, selectedPet],
-  );
-
   const onWingPointerDown = (wing: WingId) => (e: ReactPointerEvent<HTMLDivElement>) => {
     if (decorateModeRef.current) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -2775,8 +2820,9 @@ export function IsometricRoomStage({
       return;
     }
 
+    const activeTreatId = armedTreatIdRef.current;
     // Track horizontal wing swipe in single-wing mode
-    if (!sideBySideRef.current && !dragTreatRef.current && !armedTreatId) {
+    if (!sideBySideRef.current && !dragTreatRef.current && !activeTreatId) {
       swipeStartRef.current = { x: e.clientX, y: e.clientY, active: true };
     }
 
@@ -2785,13 +2831,13 @@ export function IsometricRoomStage({
     }
 
     // If a pantry treat is armed for tossing, drag preview immediately!
-    if (armedTreatId) {
+    if (activeTreatId) {
       const plane = wingPlaneRefs.current[wing];
       if (plane) {
         const pt = pointerToWingPct(e, plane);
         const floorId = hitTestWingFloor(pt, wing);
         if (floorId) {
-          setDragTreat({ wing, room: floorId, pos: pt, treatId: armedTreatId });
+          setDragTreat({ wing, room: floorId, pos: pt, treatId: activeTreatId });
         }
       }
       return;
@@ -2822,12 +2868,13 @@ export function IsometricRoomStage({
   };
 
   const onWingPointerMove = (wing: WingId) => (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (armedTreatId && dragTreatRef.current?.treatId === armedTreatId) {
+    const activeTreatId = armedTreatIdRef.current;
+    if (activeTreatId && dragTreatRef.current?.treatId === activeTreatId) {
       const plane = wingPlaneRefs.current[wing];
       if (plane) {
         const pt = pointerToWingPct(e, plane);
         const floorId = hitTestWingFloor(pt, wing);
-        if (floorId) setDragTreat({ wing, room: floorId, pos: pt, treatId: armedTreatId });
+        if (floorId) setDragTreat({ wing, room: floorId, pos: pt, treatId: activeTreatId });
       }
       return;
     }
@@ -2841,11 +2888,12 @@ export function IsometricRoomStage({
   const onWingPointerUp = (wing: WingId) => (e: ReactPointerEvent<HTMLDivElement>) => {
     clearFloorLongPress();
 
+    const activeTreatId = armedTreatIdRef.current;
     // Armed pantry treat drop anywhere across 6 rooms!
-    if (armedTreatId && dragTreatRef.current?.treatId === armedTreatId) {
+    if (activeTreatId && dragTreatRef.current?.treatId === activeTreatId) {
       const curDrag = dragTreatRef.current;
       setDragTreat(null);
-      handleTreatDropOnFloor(curDrag.wing, curDrag.room, curDrag.pos, armedTreatId);
+      handleTreatDropOnFloor(curDrag.wing, curDrag.room, curDrag.pos, activeTreatId);
       return;
     }
 
@@ -2892,8 +2940,8 @@ export function IsometricRoomStage({
     const floorId = hitTestWingFloor(raw, wing);
     if (!floorId) return;
 
-    if (armedTreatId) {
-      handleTreatDropOnFloor(wing, floorId, raw, armedTreatId);
+    if (activeTreatId) {
+      handleTreatDropOnFloor(wing, floorId, raw, activeTreatId);
       return;
     }
 
@@ -3666,7 +3714,7 @@ export function IsometricRoomStage({
                     }`}
                   >
                     <span className="font-pixel text-[11px] leading-none font-black">{occupied ? "✎" : "+"}</span>
-                    <span aria-hidden="true" className="pointer-events-none absolute right-[2px] bottom-[1px] font-pixel text-[6.5px] leading-none text-ink/55">
+                    <span aria-hidden="true" className="pointer-events-none absolute right-[2px] bottom-[1px] font-pixel text-[9px] leading-none text-ink/55">
                       {shelfIdx + 1}
                     </span>
                   </button>
@@ -3895,7 +3943,7 @@ export function IsometricRoomStage({
                 expPulseKey > 0 ? "animate-[mw-exp-shimmer_.9s_ease-out] motion-reduce:animate-none" : ""
               }`}
             >
-              <span className="max-w-[60px] truncate text-[7.5px] leading-none font-black whitespace-nowrap text-ink tabular-nums">
+              <span className="max-w-[60px] truncate text-[9px] leading-none font-black whitespace-nowrap text-ink tabular-nums">
                 {plateProgress.label}
               </span>
               <span
@@ -3991,9 +4039,9 @@ export function IsometricRoomStage({
     );
   };
 
-  // Wing doorway edge portal pills
+  // Wing doorway edge portal pills (hidden when both wings sit side-by-side on desktop)
   const renderEdgePortals = (wing: WingId) =>
-    decorateMode
+    decorateMode || sideBySide
       ? null
       : ALL_WING_ROOMS[wing].map((r) => {
           const p = PORTAL_EDGE_LABELS[r];
@@ -4008,7 +4056,7 @@ export function IsometricRoomStage({
                 onWingPortalTap(r, p.targetRoom);
               }}
               aria-label={`Go to ${ROOMS[p.targetRoom].label}`}
-              className={`absolute ${sideClass} z-[1025] -translate-y-1/2 cursor-pointer rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/92 px-2 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] backdrop-blur-[1px] transition hover:bg-butter active:scale-95`}
+              className={`absolute ${sideClass} z-[1025] -translate-y-1/2 cursor-pointer rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/92 px-2 py-0.5 text-[9px] font-black whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] backdrop-blur-[1px] transition hover:bg-butter active:scale-95`}
               style={{ top: `${wingYToWrapperPct(p.yPct)}%` }}
             >
               {p.label}
@@ -4028,7 +4076,7 @@ export function IsometricRoomStage({
           key={`marker-${fm.id}`}
           data-floor-marker={fm.id}
           aria-hidden="true"
-          className={`pointer-events-none absolute left-1.5 z-[1020] inline-flex -translate-y-1/2 items-center gap-1 rounded-[6px] border px-1 py-0.5 font-pixel text-[8px] leading-none tracking-tight ${
+          className={`pointer-events-none absolute left-1.5 z-[1020] inline-flex -translate-y-1/2 items-center gap-1 rounded-[6px] border px-1 py-0.5 font-pixel text-[9px] leading-none tracking-tight ${
             isSelectedHere
               ? "border-ink/55 bg-[#FFF9E6]/92 text-ink shadow-[0_1px_0_rgba(74,63,53,0.12)]"
               : "border-ink/15 bg-[#EEF6EB]/80 text-ink/50"
@@ -4165,16 +4213,16 @@ export function IsometricRoomStage({
           {!decorateMode ? (
             <span
               data-window-clock="left"
-              className="absolute bottom-[calc(100%+4px)] left-[48%] inline-flex w-max max-w-[172px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[8.5px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
+              className="absolute bottom-[calc(100%+4px)] left-[48%] inline-flex w-max max-w-[186px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[9px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
             >
               <span aria-hidden="true" className={`inline-block h-[5px] w-[5px] shrink-0 rounded-full border border-ink ${leftAwake ? "bg-sage-deep" : "bg-[#7D8FB8]"}`} />
               <span className="max-w-[68px] truncate uppercase">{partners.you.cityLabel}</span>
               <span className="tabular-nums">{leftTime}</span>
-              <span aria-hidden="true" className="text-[8px]">
+              <span aria-hidden="true" className="text-[9px]">
                 {weatherEmoji(leftWeather?.kind, leftDaylight)}
                 {leftWeather?.tempC !== null && leftWeather?.tempC !== undefined ? ` ${leftWeather.tempC}°` : ""}
               </span>
-              {leftIsYou ? <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[7px] font-black leading-none text-cream">YOU</span> : null}
+              {leftIsYou ? <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[9px] font-black leading-none text-cream">YOU</span> : null}
             </span>
           ) : null}
           {snowBurst ? (
@@ -4218,16 +4266,16 @@ export function IsometricRoomStage({
           {!decorateMode ? (
             <span
               data-window-clock="right"
-              className="absolute bottom-[calc(100%+4px)] left-[52%] inline-flex w-max max-w-[172px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[8.5px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
+              className="absolute bottom-[calc(100%+4px)] left-[52%] inline-flex w-max max-w-[186px] -translate-x-1/2 items-center gap-[3px] rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[4.5px] py-[2.5px] text-[9px] leading-none font-extrabold whitespace-nowrap text-ink shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
             >
               <span aria-hidden="true" className={`inline-block h-[5px] w-[5px] shrink-0 rounded-full border border-ink ${rightAwake ? "bg-sage-deep" : "bg-[#7D8FB8]"}`} />
               <span className="max-w-[68px] truncate uppercase">{partners.partner.cityLabel}</span>
               <span className="tabular-nums">{rightTime}</span>
-              <span aria-hidden="true" className="text-[8px]">
+              <span aria-hidden="true" className="text-[9px]">
                 {weatherEmoji(rightWeather?.kind, rightDaylight)}
                 {rightWeather?.tempC !== null && rightWeather?.tempC !== undefined ? ` ${rightWeather.tempC}°` : ""}
               </span>
-              {rightIsYou ? <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[7px] font-black leading-none text-cream">YOU</span> : null}
+              {rightIsYou ? <span className="rounded-[3px] bg-ink px-[2.5px] py-[1px] text-[9px] font-black leading-none text-cream">YOU</span> : null}
             </span>
           ) : null}
           {sunPulseKey > 0 ? (
@@ -4286,13 +4334,13 @@ export function IsometricRoomStage({
           {!decorateMode ? (
             <span
               data-calendar-badge="true"
-              className="absolute top-1/2 left-1/2 flex w-[46px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[5px] border-[1.5px] border-ink bg-[#FFFDF5] shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
+              className="absolute top-1/2 left-1/2 flex w-[50px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[5px] border-[1.5px] border-ink bg-[#FFFDF5] shadow-[0_1.5px_0_var(--color-ink)] transition-opacity duration-150 select-none"
             >
-              <span className="flex items-center justify-center border-b border-ink bg-terracotta px-[2px] py-[2px] text-[8px] leading-none font-black whitespace-nowrap text-cream tabular-nums">
+              <span className="flex items-center justify-center border-b border-ink bg-terracotta px-[2px] py-[2px] text-[9px] leading-none font-black whitespace-nowrap text-cream tabular-nums">
                 {calHeader}
               </span>
               <span
-                className={`flex flex-col items-center justify-center gap-[1px] px-[2px] py-[2px] text-[7.5px] leading-none font-extrabold whitespace-nowrap tabular-nums ${
+                className={`flex flex-col items-center justify-center gap-[1px] px-[2px] py-[2px] text-[9px] leading-none font-extrabold whitespace-nowrap tabular-nums ${
                   questCounts.allDailyDone ? "bg-butter text-ink" : "bg-[#FFFDF5] text-ink"
                 }`}
               >
@@ -4511,7 +4559,7 @@ export function IsometricRoomStage({
                 draggable={false}
                 className="mw-no-callout pixelated h-full w-full animate-[mw-basket-rustle_2.8s_ease-in-out_infinite] select-none"
               />
-              <span className="pointer-events-none absolute -top-[22%] left-1/2 -translate-x-1/2 rounded-full border-[1.5px] border-ink bg-butter px-1.5 py-0.5 text-[7.5px] leading-none font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)] animate-[mw-hint-pulse_2.2s_ease-in-out_infinite]">
+              <span className="pointer-events-none absolute -top-[22%] left-1/2 -translate-x-1/2 rounded-full border-[1.5px] border-ink bg-butter px-1.5 py-0.5 text-[9px] leading-none font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)] animate-[mw-hint-pulse_2.2s_ease-in-out_infinite]">
                 {pendingAdoptionCanReveal ? "🎁 Lift blanket!" : house?.pendingAdoption ? "🎁 Waiting…" : "🎁 New friend!"}
               </span>
             </button>
@@ -4532,7 +4580,7 @@ export function IsometricRoomStage({
           style={{ left: `${LOFT_HOTSPOTS.desk.left}%`, top: `${LOFT_HOTSPOTS.desk.top}%`, width: `${LOFT_HOTSPOTS.desk.width}%`, height: `${LOFT_HOTSPOTS.desk.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
-            <span data-portal-pill="memories" className="select-none absolute -top-[24%] left-[35%] -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+            <span data-portal-pill="memories" className="select-none absolute -top-[24%] left-[35%] -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[9px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
               📔 Memories
             </span>
           ) : null}
@@ -4560,7 +4608,7 @@ export function IsometricRoomStage({
           style={{ left: `${LOFT_HOTSPOTS.trunk.left}%`, top: `${LOFT_HOTSPOTS.trunk.top}%`, width: `${LOFT_HOTSPOTS.trunk.width}%`, height: `${LOFT_HOTSPOTS.trunk.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
-            <span data-portal-pill="shop" className="select-none absolute top-[48%] left-[20%] -translate-x-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)]">
+            <span data-portal-pill="shop" className="select-none absolute top-[43.7%] left-[4.8%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[9px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)]">
               🛍️ ★ {couple.starsBalance}
             </span>
           ) : null}
@@ -4577,7 +4625,7 @@ export function IsometricRoomStage({
           style={{ left: `${LOFT_HOTSPOTS.map.left}%`, top: `${LOFT_HOTSPOTS.map.top}%`, width: `${LOFT_HOTSPOTS.map.width}%`, height: `${LOFT_HOTSPOTS.map.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
-            <span data-portal-pill="journey" className="select-none absolute top-[28%] left-[88%] -translate-x-1/2 rounded-full border border-ink bg-sage/95 px-1.5 py-0.5 text-[8.5px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+            <span data-portal-pill="journey" className="select-none absolute top-[6.1%] left-[58.2%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-ink bg-sage/95 px-1.5 py-0.5 text-[9px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
               🗺️ Journey
             </span>
           ) : null}
@@ -4777,7 +4825,7 @@ export function IsometricRoomStage({
               <span aria-hidden="true" className="pointer-events-none absolute top-[18%] left-[32%] text-[12px] text-[#FFF7C2] animate-[mw-ambient-glint_3.2s_ease-in-out_infinite] [text-shadow:0_0_5px_#FFE082]">
                 ✦
               </span>
-              <span className="select-none absolute -top-[18%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[8px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+              <span className="select-none absolute -top-[18%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-cream/95 px-1.5 py-0.5 text-[9px] font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
                 🔭 Chapters
               </span>
             </>
@@ -4820,7 +4868,7 @@ export function IsometricRoomStage({
           }}
         >
           {!decorateMode ? (
-            <span className="select-none absolute -top-[20%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[8px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)]">
+            <span className="select-none absolute -top-[3%] left-[45.7%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-ink bg-butter/95 px-1.5 py-0.5 text-[9px] font-black whitespace-nowrap text-ink tabular-nums shadow-[0_1px_0_var(--color-ink)]">
               🧺 Pantry{pantryTreats.length > 0 ? ` (${pantryTreats.length})` : ""}
             </span>
           ) : null}
@@ -4880,7 +4928,7 @@ export function IsometricRoomStage({
           }}
         >
           {!decorateMode && latestPartnerNote ? (
-            <span className="absolute -top-[16%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-terracotta px-1 py-0.5 text-[7px] leading-none font-black whitespace-nowrap text-cream shadow-[0_1px_0_var(--color-ink)]">
+            <span className="absolute -top-[16%] left-1/2 -translate-x-1/2 rounded-full border border-ink bg-terracotta px-1 py-0.5 text-[9px] leading-none font-black whitespace-nowrap text-cream shadow-[0_1px_0_var(--color-ink)]">
               💌 Mail
             </span>
           ) : null}
@@ -4957,7 +5005,7 @@ export function IsometricRoomStage({
                 draggable={false}
                 className="mw-no-callout pixelated h-full w-full animate-[mw-bob_2.8s_ease-in-out_infinite] select-none"
               />
-              <span className="pointer-events-none absolute -top-[20%] left-1/2 -translate-x-1/2 rounded-full border-[1.5px] border-ink bg-butter px-1.5 py-0.5 text-[7.5px] leading-none font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
+              <span className="pointer-events-none absolute -top-[20%] left-1/2 -translate-x-1/2 rounded-full border-[1.5px] border-ink bg-butter px-1.5 py-0.5 text-[9px] leading-none font-black whitespace-nowrap text-ink shadow-[0_1px_0_var(--color-ink)]">
                 {feastTray.completedAt ? "🎉 Feast!" : feastTray.placedBySlug === currentPartner.slug ? "🧺 Waiting…" : "🧺 Join feast!"}
               </span>
             </button>
@@ -5325,7 +5373,7 @@ function EvolutionOverlay({ room, onSeen }: { room: RoomStateResponse; onSeen: (
           />
         </div>
         <p className="mt-2 text-[13px] font-bold text-ink/80">
-          Lv. {couple.petLevel} · Raised together across two timezones 💛
+          Lv. {couple.petLevel} · Raised together 💛
         </p>
         <PixelButton tone="butter" className="mt-4 w-full py-2.5 font-pixel text-[14px]" onClick={accept} disabled={busy}>
           {busy ? "…" : "Awesome!"}
