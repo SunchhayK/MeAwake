@@ -238,6 +238,12 @@ export interface HouseDTO {
   houseName: string;
   relationshipType: HouseRelationshipType;
   revision: number;
+  /** Composite poll token including revision, member local cycle dates, and 15-min bucket. */
+  syncToken?: string;
+  /** Plain YYYY-MM-DD chapter dates in the house creator's timezone. */
+  chapterStartDay?: string;
+  chapterEndDay?: string | null;
+  houseTimezone?: string;
   starsBalance: number;
   currentStreak: number;
   longestStreak: number;
@@ -312,6 +318,7 @@ export interface RoomStateResponse {
 export interface RoomUnchangedResponse {
   unchanged: true;
   revision: number;
+  syncToken?: string;
 }
 
 export interface MemoriesResponse {
