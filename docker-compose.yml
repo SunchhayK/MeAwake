@@ -10,6 +10,8 @@ services:
     environment:
       NODE_ENV: production
       MEAWAKE_ENV: ${MEAWAKE_ENV:-production}
+      # Set TRUST_PROXY=1 only behind a trusted reverse proxy that overwrites X-Forwarded-For / X-Real-IP.
+      TRUST_PROXY: ${TRUST_PROXY:-0}
     ports:
       - "127.0.0.1:${MEAWAKE_PORT:-3010}:3000"
     extra_hosts:

@@ -598,10 +598,16 @@ function parseAvatarKey(value: unknown): AvatarKey {
   return value;
 }
 
-export function parseSettingsBody(raw: unknown, memberTimeZone = DEFAULT_DATE_TIMEZONE): SettingsInput {
+export function parseSettingsBody(
+  raw: unknown,
+  houseTimeZone = DEFAULT_DATE_TIMEZONE,
+  options?: { isHouseCreator?: boolean },
+): SettingsInput {
   const body = asBody(raw);
-  const effectiveTz =
-    body.timezone !== undefined ? parseTimezone(body.timezone) : memberTimeZone;
+  const parsedTimezone = body.timezone !== undefined ? parseTimezone(body.timezone) : undefined;
+  const isHouseCreator = options?.isHouseCreator ?? true;
+  const effectiveDateTz =
+    isHouseCreator && parsedTimezone !== undefined ? parsedTimezone : houseTimeZone;
   const input: SettingsInput = {};
 
   const petId = parseOptionalUuid(body.petId, "petId");
@@ -613,7 +619,7 @@ export function parseSettingsBody(raw: unknown, memberTimeZone = DEFAULT_DATE_TI
   if (body.cityLabel !== undefined) {
     input.cityLabel = requiredText(body, "cityLabel", MAX_CITY_LABEL_LENGTH);
   }
-  if (body.timezone !== undefined) input.timezone = effectiveTz;
+  if (parsedTimezone !== undefined) input.timezone = parsedTimezone;
   if (body.avatarKey !== undefined) input.avatarKey = parseAvatarKey(body.avatarKey);
   if (body.houseName !== undefined) {
     input.houseName = requiredText(body, "houseName", MAX_HOUSE_NAME_LENGTH);
@@ -628,13 +634,13 @@ export function parseSettingsBody(raw: unknown, memberTimeZone = DEFAULT_DATE_TI
     input.chapterTitle = requiredText(body, "chapterTitle", MAX_CHAPTER_TITLE_LENGTH);
   }
   if (body.tripStartDate !== undefined) {
-    input.tripStartDate = parseTripDate(body.tripStartDate, "tripStartDate", effectiveTz);
+    input.tripStartDate = parseTripDate(body.tripStartDate, "tripStartDate", effectiveDateTz);
   }
   if ("returnDate" in body) {
     input.returnDate =
       body.returnDate === null || body.returnDate === ""
         ? null
-        : parseTripDate(body.returnDate, "returnDate", effectiveTz);
+        : parseTripDate(body.returnDate, "returnDate", effectiveDateTz);
   }
   if ("vinylSong" in body) {
     input.vinylSong = parseVinylSong(body.vinylSong);

@@ -8,6 +8,13 @@
       "when": 1798397685175,
       "tag": "0000_initial_homestead",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798401650067,
+      "tag": "0001_preserve_departed_author",
+      "breakpoints": true
     }
   ]
 }

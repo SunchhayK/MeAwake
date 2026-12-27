@@ -313,6 +313,144 @@ describe("POST /api/onboarding/create rate limiting", () => {
       resetAllRateLimits();
     }
   });
+
+  it("R2 Must-Fix #2: rotating X-Real-IP cannot bypass onboarding create, login IP, or DELETE /api/account limits", async () => {
+    resetAllRateLimits();
+    const prevTrust = process.env.TRUST_PROXY;
+    delete process.env.TRUST_PROXY;
+
+    const onboardingMod = await import("../onboarding");
+    const authMod = await import("@/lib/auth");
+    const roomMod = await import("../room-state");
+    const createSpy = vi.spyOn(onboardingMod, "createOnboarding").mockResolvedValue({
+      partner: { id: "m1", houseId: "h1", slug: "you" } as never,
+      houseId: "h1",
+      inviteToken: "tok_abcdefghijklmnopqrstuv",
+      joinPath: "/join/tok_abcdefghijklmnopqrstuv",
+      state: {} as never,
+    });
+    const sessionSpy = vi.spyOn(authMod, "startSession").mockResolvedValue(undefined);
+    const endSessionSpy = vi.spyOn(authMod, "endSession").mockResolvedValue(undefined);
+    const loginSpy = vi.spyOn(authMod, "authenticatePartner").mockResolvedValue(null);
+    const currentSpy = vi.spyOn(authMod, "getCurrentPartner").mockResolvedValue({
+      id: "member-1",
+      houseId: "11111111-2222-4333-8444-555555555599",
+      slug: "you",
+    } as never);
+    const deleteSpy = vi
+      .spyOn(roomMod, "deleteHouseAccount")
+      .mockRejectedValue(new ApiError(403, "Incorrect secret word."));
+
+    const { POST: createHouse } = await import("@/app/api/onboarding/create/route");
+    const { POST: login } = await import("@/app/api/auth/login/route");
+    const { DELETE: deleteAccount } = await import("@/app/api/account/route");
+
+    const createPayload = {
+      name: "Alex",
+      cityLabel: "Tokyo",
+      timezone: "Asia/Tokyo",
+      avatarKey: "beanie",
+      passcode: "duck1234",
+      partnerName: "Sam",
+      chapterType: "open_ended",
+      tripStartDate: "2026-12-10",
+      returnDate: null,
+    };
+
+    try {
+      // 1) Rotating X-Real-IP cannot bypass POST /api/onboarding/create (5 allowed, 6th -> 429).
+      for (let i = 0; i < 5; i += 1) {
+        const res = await createHouse(
+          new Request("http://localhost/api/onboarding/create", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-real-ip": `198.51.100.${i + 1}` },
+            body: JSON.stringify(createPayload),
+          }),
+        );
+        expect(res.status).toBe(201);
+      }
+      const sixthCreate = await createHouse(
+        new Request("http://localhost/api/onboarding/create", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-real-ip": "203.0.113.250" },
+          body: JSON.stringify(createPayload),
+        }),
+      );
+      expect(sixthCreate.status).toBe(429);
+      expect(Number(sixthCreate.headers.get("Retry-After"))).toBeGreaterThan(0);
+
+      // 2) Rotating X-Real-IP cannot bypass POST /api/auth/login IP limit (20 attempts across 3 houses).
+      const houseIds = [
+        "11111111-2222-4333-8444-555555555501",
+        "11111111-2222-4333-8444-555555555502",
+        "11111111-2222-4333-8444-555555555503",
+      ];
+      let lastLoginStatus = 0;
+      let loginRetryAfter: string | null = null;
+      for (let i = 0; i < 20; i += 1) {
+        const res = await login(
+          new Request("http://localhost/api/auth/login", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-real-ip": `198.51.100.${i + 10}` },
+            body: JSON.stringify({ houseId: houseIds[i % houseIds.length], slug: "you", passcode: "wrong" }),
+          }),
+        );
+        lastLoginStatus = res.status;
+        loginRetryAfter = res.headers.get("Retry-After");
+      }
+      expect(lastLoginStatus).toBe(429);
+      expect(Number(loginRetryAfter)).toBeGreaterThan(0);
+
+      // 3) DELETE /api/account locks out after 8 wrong passcodes with Retry-After, and clears on success.
+      let lastDeleteStatus = 0;
+      let deleteRetryAfter: string | null = null;
+      for (let i = 0; i < 8; i += 1) {
+        const res = await deleteAccount(
+          new Request("http://localhost/api/account", {
+            method: "DELETE",
+            headers: { "content-type": "application/json", "x-real-ip": `203.0.113.${i + 1}` },
+            body: JSON.stringify({ passcode: "wrong", action: "delete" }),
+          }),
+        );
+        lastDeleteStatus = res.status;
+        deleteRetryAfter = res.headers.get("Retry-After");
+      }
+      expect(lastDeleteStatus).toBe(429);
+      expect(Number(deleteRetryAfter)).toBeGreaterThan(0);
+
+      // Confirm clearRateLimit on success path works.
+      resetAllRateLimits();
+      deleteSpy.mockRejectedValueOnce(new ApiError(403, "Incorrect secret word."));
+      const firstFail = await deleteAccount(
+        new Request("http://localhost/api/account", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ passcode: "wrong", action: "delete" }),
+        }),
+      );
+      expect(firstFail.status).toBe(403);
+      deleteSpy.mockResolvedValueOnce({ action: "delete", deletedHouseId: "h1" });
+      const okDelete = await deleteAccount(
+        new Request("http://localhost/api/account", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ passcode: "right", action: "delete" }),
+        }),
+      );
+      expect(okDelete.status).toBe(200);
+      expect(endSessionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevTrust === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrust;
+      createSpy.mockRestore();
+      sessionSpy.mockRestore();
+      endSessionSpy.mockRestore();
+      loginSpy.mockRestore();
+      currentSpy.mockRestore();
+      deleteSpy.mockRestore();
+      resetAllRateLimits();
+    }
+  });
 });
 
 describe("syncToken computation & catalog completeness", () => {
@@ -1027,5 +1165,242 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("R2 Must-Fix #1: partner chapter dates use house creator timezone and creator tz change preserves calendar days", async () => {
+    const created = await onboarding.createOnboarding(
+      parseOnboardingBody({
+        name: "Alex",
+        cityLabel: "Toronto",
+        timezone: "America/Toronto",
+        avatarKey: "beanie",
+        passcode: "duck1234",
+        partnerName: "Lily",
+        partnerCityLabel: "Phnom Penh",
+        houseName: "Cross-TZ Home",
+        chapterType: "countdown",
+        chapterTitle: "Initial Countdown",
+        tripStartDate: "2026-12-01",
+        returnDate: "2027-06-01",
+      }),
+    );
+    const joined = await onboarding.joinInvite(
+      created.inviteToken,
+      parseJoinInviteBody({
+        name: "Lily",
+        cityLabel: "Phnom Penh",
+        timezone: "Asia/Phnom_Penh",
+        avatarKey: "lily",
+        passcode: "quack42",
+      }),
+    );
+
+    const authMod = await import("@/lib/auth");
+    const spy = vi.spyOn(authMod, "getCurrentPartner");
+    const { PATCH } = await import("@/app/api/settings/route");
+    const { POST } = await import("@/app/api/chapters/route");
+
+    try {
+      // (a) Partner in Asia/Phnom_Penh sets returnDate: "2027-03-20" -> stays "2027-03-20".
+      spy.mockResolvedValue(joined.partner);
+      const patchRes = await PATCH(
+        new Request("http://localhost/api/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ returnDate: "2027-03-20" }),
+        }),
+      );
+      expect(patchRes.status).toBe(200);
+      const patchJson = (await patchRes.json()) as { state: { house: { chapterEndDay: string } } };
+      expect(patchJson.state.house.chapterEndDay).toBe("2027-03-20");
+
+      // Even when partner updates their own timezone in the same PATCH, chapter dates stay anchored to creator's tz.
+      const patchBothRes = await PATCH(
+        new Request("http://localhost/api/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ timezone: "Asia/Phnom_Penh", returnDate: "2027-03-21" }),
+        }),
+      );
+      expect(patchBothRes.status).toBe(200);
+      const patchBothJson = (await patchBothRes.json()) as { state: { house: { chapterEndDay: string } } };
+      expect(patchBothJson.state.house.chapterEndDay).toBe("2027-03-21");
+
+      // (b) Partner starts a new chapter with startDate/endDate -> stays exact calendar days.
+      const chapRes = await POST(
+        new Request("http://localhost/api/chapters", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            chapterType: "next_trip",
+            title: "Winter to Spring",
+            startDate: "2026-12-28",
+            endDate: "2027-04-01",
+          }),
+        }),
+      );
+      expect(chapRes.status).toBe(201);
+      const chapJson = (await chapRes.json()) as {
+        state: { house: { chapterStartDay: string; chapterEndDay: string } };
+      };
+      expect(chapJson.state.house.chapterStartDay).toBe("2026-12-28");
+      expect(chapJson.state.house.chapterEndDay).toBe("2027-04-01");
+
+      // (c) Creator changes timezone from America/Toronto to America/Vancouver -> both days remain unchanged.
+      spy.mockResolvedValue(created.partner);
+      const tzRes = await PATCH(
+        new Request("http://localhost/api/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ timezone: "America/Vancouver" }),
+        }),
+      );
+      expect(tzRes.status).toBe(200);
+      const tzJson = (await tzRes.json()) as {
+        state: { house: { houseTimezone: string; chapterStartDay: string; chapterEndDay: string } };
+      };
+      expect(tzJson.state.house.houseTimezone).toBe("America/Vancouver");
+      expect(tzJson.state.house.chapterStartDay).toBe("2026-12-28");
+      expect(tzJson.state.house.chapterEndDay).toBe("2027-04-01");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("R2 Must-Fix #4: leave house preserves activity author and strips departed partner's prompts, gifts, and saved-treat notes", async () => {
+    const created = await onboarding.createOnboarding(
+      parseOnboardingBody({
+        name: "Alex",
+        cityLabel: "Toronto",
+        timezone: "America/Toronto",
+        avatarKey: "beanie",
+        passcode: "duck1234",
+        partnerName: "Pat",
+        partnerCityLabel: "Vancouver",
+        houseName: "Fresh Start House",
+        chapterType: "open_ended",
+        tripStartDate: "2026-12-01",
+        returnDate: null,
+        soloStart: true,
+      }),
+    );
+    const patJoined = await onboarding.joinInvite(
+      created.inviteToken,
+      parseJoinInviteBody({
+        name: "Pat",
+        cityLabel: "Vancouver",
+        timezone: "America/Vancouver",
+        avatarKey: "lily",
+        passcode: "patpass1",
+      }),
+    );
+
+    const now = new Date("2026-12-27T17:00:00Z");
+    const todayCycle = getLocalCycleDate(now, "America/Vancouver");
+    const pastCycle = "2026-12-20";
+
+    // Pat answers today's prompt and posts a check-in.
+    await room.answerPrompt(patJoined.partner.id, { cycleDate: todayCycle, text: "Pat private prompt answer" }, now);
+    await room.logActivity(
+      patJoined.partner.id,
+      { type: "checkin", awakeStatus: "awake", mood: "cozy", note: "Pat check-in note", photoDataUrl: null },
+      now,
+    );
+
+    // Seed a past prompt answered ONLY by Pat so we verify it does not show up as an empty card or leak.
+    await db.getDb().insert(schema.promptEntries).values({
+      houseId: created.houseId,
+      cycleDate: pastCycle,
+      promptText: "Pat past prompt?",
+      answers: {
+        partner: { text: "Pat secret past answer", answeredAt: "2026-12-20T18:00:00.000Z" },
+      },
+    });
+
+    // Pat hides a gift, AND Alex hides an unfound gift for Pat.
+    await room.hideGift(
+      patJoined.partner.id,
+      { room: "loft", hotspotKey: "trunk", kind: "note", note: "Pat hidden note", photoDataUrl: null, treatId: null },
+      now,
+    );
+    await room.hideGift(
+      created.partner.id,
+      { room: "garden", hotspotKey: "bench", kind: "note", note: "Private gift for Pat", photoDataUrl: null, treatId: null },
+      now,
+    );
+
+    // Alex saves a pantry treat for Pat with a private note.
+    const [treat] = await db
+      .getDb()
+      .insert(schema.pantryTreats)
+      .values({ houseId: created.houseId, treatType: "warm_milk", earnedBySlug: "you" })
+      .returning();
+    await room.handleTreatAction(created.partner.id, { action: "save", treatId: treat!.id, note: "For Pat tonight" }, now);
+
+    // Pat leaves the house.
+    const left = await room.deleteHouseAccount(patJoined.partner.id, { passcode: "patpass1", action: "leave" }, now);
+    expect(left).toEqual({ action: "leave", leftHouseId: created.houseId });
+
+    const creatorAfterLeave = await room.buildRoomState(created.partner.id, now);
+    const inviteToken = creatorAfterLeave.pendingInvite?.token;
+    expect(inviteToken).toBeTruthy();
+
+    // Pat's old check-in keeps Pat's name and partnerSlug even from creator's view.
+    const patActivityForCreator = creatorAfterLeave.recentActivities.find((a) => a.note === "Pat check-in note");
+    expect(patActivityForCreator?.partnerName).toBe("Pat");
+    expect(patActivityForCreator?.partnerSlug).toBe("partner");
+    expect(creatorAfterLeave.latestPartnerNote?.partnerName).toBe("Pat");
+    expect(creatorAfterLeave.latestPartnerNote?.partnerSlug).toBe("partner");
+
+    // Newbie joins via the fresh invite link.
+    const newbieJoined = await onboarding.joinInvite(
+      inviteToken!,
+      parseJoinInviteBody({
+        name: "Newbie",
+        cityLabel: "Ottawa",
+        timezone: "America/Toronto",
+        avatarKey: "sprout",
+        passcode: "newbie12",
+      }),
+      now,
+    );
+
+    const newbieState = await room.buildRoomState(newbieJoined.partner.id, now);
+    const newbieMemories = await room.getMemories(newbieJoined.partner.id, { filter: "all", cursor: null, limit: 30 }, now);
+
+    // 1) Newbie sees no private prompt answers from Pat on today's prompt or in Memories.
+    expect(newbieState.todayPrompt?.yourAnswer).toBeNull();
+    expect(newbieState.todayPrompt?.partnerAnswered).toBe(false);
+    expect(newbieMemories.prompts.every((p) => p.yourAnswer === null)).toBe(true);
+    expect(newbieMemories.prompts.some((p) => p.cycleDate === pastCycle)).toBe(false);
+    expect(JSON.stringify(newbieMemories.prompts)).not.toContain("Pat private prompt answer");
+    expect(JSON.stringify(newbieMemories.prompts)).not.toContain("Pat secret past answer");
+
+    // Raw DB row archived Pat's answer under formerAnswers without leaving "partner".
+    const [rawToday] = await db
+      .getDb()
+      .select()
+      .from(schema.promptEntries)
+      .where(eq(schema.promptEntries.cycleDate, todayCycle));
+    expect(rawToday?.answers.partner).toBeUndefined();
+    expect(rawToday?.answers.formerAnswers).toEqual([
+      expect.objectContaining({ authorName: "Pat", text: "Pat private prompt answer" }),
+    ]);
+
+    // 2) Pat's old check-in still appears with partnerName === "Pat" (not "Alex").
+    const patActivityForNewbie = newbieState.recentActivities.find((a) => a.note === "Pat check-in note");
+    expect(patActivityForNewbie?.partnerName).toBe("Pat");
+    expect(patActivityForNewbie?.partnerSlug).toBe("partner");
+    const patMemoryForNewbie = newbieMemories.activities.find((a) => a.note === "Pat check-in note");
+    expect(patMemoryForNewbie?.partnerName).toBe("Pat");
+    expect(patMemoryForNewbie?.partnerSlug).toBe("partner");
+
+    // 3) Newbie sees NO unfound hidden gifts from/for Pat.
+    expect(newbieState.hiddenGifts.filter((g) => g.foundAt === null)).toHaveLength(0);
+
+    // 4) Saved-treat note and recipient for Pat are cleared.
+    const clearedTreat = newbieState.pantryTreats.find((t) => t.id === treat!.id);
+    expect(clearedTreat?.savedForSlug).toBeNull();
+    expect(clearedTreat?.note).toBeNull();
   });
 });
