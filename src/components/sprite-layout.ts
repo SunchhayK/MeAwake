@@ -92,10 +92,10 @@ export const SUITCASE_ANCHOR: FloorAnchor = { x: 29.37, bottom: 84.38, size: 8.8
 
 /** Four spots along the 1F left-wall wooden shelf. */
 export const SHELF_ANCHORS: readonly FloorAnchor[] = [
-  { x: 39.2, bottom: 71.5, size: 4.3, padBottom: PROP_PAD(118) },
-  { x: 42.1, bottom: 70.7, size: 4.3, padBottom: PROP_PAD(118) },
-  { x: 45.0, bottom: 69.9, size: 4.3, padBottom: PROP_PAD(118) },
-  { x: 47.9, bottom: 69.1, size: 4.3, padBottom: PROP_PAD(118) },
+  { x: 41.2, bottom: 71.4, size: 3.4, padBottom: PROP_PAD(118) },
+  { x: 43.0, bottom: 70.9, size: 3.4, padBottom: PROP_PAD(118) },
+  { x: 44.8, bottom: 70.4, size: 3.4, padBottom: PROP_PAD(118) },
+  { x: 46.6, bottom: 69.9, size: 3.4, padBottom: PROP_PAD(118) },
 ];
 
 export function shelfAnchorFor(slot: string | null, fallbackIndex: number): FloorAnchor {
@@ -122,7 +122,7 @@ export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
   "loft:rug": { x: 49.74, bottom: 62.6, size: 25.5, padBottom: PROP_PAD(119) },
 
   // West Wing: 3F Garden
-  "garden:floor_left": { x: 37.0, bottom: 36.0, size: 11.2, padBottom: PROP_PAD(119) },
+  "garden:floor_left": { x: 38.6, bottom: 36.4, size: 11.2, padBottom: PROP_PAD(119) },
   "garden:floor_front": { x: 52.5, bottom: 42.6, size: 10.6, padBottom: PROP_PAD(119) },
   "garden:pond": { x: 55.03, bottom: 36.2, size: 11.2, padBottom: PROP_PAD(119) },
   "garden:wall_left": { x: 41.01, bottom: 29.46, size: 11.0, padBottom: PROP_PAD(119) },
@@ -144,7 +144,7 @@ export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
 
   // East Wing: 3F Observatory
   "observatory:floor_left": { x: 34.5, bottom: 35.2, size: 10.8, padBottom: PROP_PAD(119) },
-  "observatory:floor_front": { x: 61.5, bottom: 35.5, size: 10.8, padBottom: PROP_PAD(119) },
+  "observatory:floor_front": { x: 59.0, bottom: 35.6, size: 10.8, padBottom: PROP_PAD(119) },
   "observatory:wall_railing": { x: 64.2, bottom: 25.0, size: 10.4, padBottom: PROP_PAD(118) },
   "observatory:rug": { x: 49.8, bottom: 36.3, size: 19.0, padBottom: PROP_PAD(119) },
 };

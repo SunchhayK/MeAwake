@@ -186,10 +186,33 @@ export type PetMoveIntent =
       arriveActivity?: DuckActivity;
       arriveFacing?: Facing | null;
       targetPoi?: PoiId | null;
+      treatPos?: Point;
+      treatId?: string | null;
     }
   | { kind: "pond" }
   | { kind: "bed" }
   | { kind: "bowl"; openMenu?: boolean; munch?: boolean };
+
+/** Builds a cross-floor walk intent that preserves the tossed pantry treat payload through arrival. */
+export function buildTreatMoveIntent(
+  landing: Point,
+  treatId: string | null,
+  fromX = 50,
+): Extract<PetMoveIntent, { kind: "walk" }> {
+  const treatPos: Point = { x: landing.x, y: landing.y - 0.8 };
+  return {
+    kind: "walk",
+    point: treatPos,
+    arriveActivity: "eating",
+    arriveFacing: landing.x >= fromX ? "right" : "left",
+    treatPos,
+    treatId,
+  };
+}
+
+function napSpeechLine(species: PetDTO["species"]): string {
+  return species === "duck" ? "*soft sleepy quacks…* 💤" : "*cozy nap time…* 💤";
+}
 
 export interface FloorOrderEntry {
   id: RoomId;
@@ -412,6 +435,20 @@ function hitTestWingFloor(p: Point, wing: WingId): RoomId | null {
     if (p.y >= 28.5 && p.y <= 40.5) return "observatory";
   }
   return null;
+}
+
+function nearestWingFloorForY(y: number, wing: WingId): RoomId {
+  const rooms = ALL_WING_ROOMS[wing];
+  let best: RoomId = rooms[rooms.length - 1]!;
+  let bestDist = Infinity;
+  for (const r of rooms) {
+    const d = Math.abs(y - FLOOR_BANDS[r].floorCenterY);
+    if (d < bestDist) {
+      bestDist = d;
+      best = r;
+    }
+  }
+  return best;
 }
 
 /** Guard ensuring a bumped reaction key triggers strictly once across stage transitions. */
@@ -1461,9 +1498,10 @@ export function IsometricRoomStage({
             });
           }
           const bodyHalfW = (a.size / 100) * cache.planeW * 0.28;
+          const headExtraPx = !petIsEgg && pet.equippedHeadKey ? 14 : 0;
           obstacles.push({
             id: "petBody",
-            rect: { left: centerX - bodyHalfW, top: boxTopY + boxH * 0.14, right: centerX + bodyHalfW, bottom: boxBottomY },
+            rect: { left: centerX - bodyHalfW, top: boxTopY + boxH * 0.14 - headExtraPx, right: centerX + bodyHalfW, bottom: boxBottomY },
             isBadge: false,
           });
           if (wing === "cottage" && !anyNearBowl && !bowlMenuOpenRef.current && cache.bowlPipsRect) {
@@ -1474,7 +1512,7 @@ export function IsometricRoomStage({
             wrapW: cache.wrapW,
             wrapH: cache.wrapH,
             duckCenterX: centerX,
-            duckTopY: boxTopY,
+            duckTopY: boxTopY - headExtraPx,
             duckClearBottomY: clearBottomY,
             bubbleW: bw,
             bubbleH: bh,
@@ -1732,6 +1770,7 @@ export function IsometricRoomStage({
         if (next.activity === "eating") {
           startEatingChoreography(petId, wingForRoom(curRoom), Boolean(opts.treatPos));
         } else if (next.activity === "napping") {
+          if (next.inBed && petId === selectedPetIdRef.current) sayLocal(napSpeechLine(pet.species));
           schedulePetRoam(petId, NAP_MIN_MS, NAP_MAX_MS);
         } else if (next.activity === "swimming") {
           playSplash();
@@ -1802,14 +1841,14 @@ export function IsometricRoomStage({
       serverPetRoomsRef.current.set(pet.id, targetRoom);
 
       const curRoom = petRoomsRef.current.get(pet.id) ?? prevServer;
-      stopEating(pet.id);
-      if (pet.id === selectedPetIdRef.current) setBowlMenuOpen(false);
-
       const pending =
         pendingArrivalRef.current?.petId === pet.id && pendingArrivalRef.current?.room === targetRoom
           ? pendingArrivalRef.current.intent
           : null;
       if (pending) pendingArrivalRef.current = null;
+
+      stopEating(pet.id, Boolean(pending?.kind === "walk" && pending.treatPos));
+      if (pet.id === selectedPetIdRef.current) setBowlMenuOpen(false);
 
       if (pet.isStarter && (pet.stage === "egg" || hatching)) {
         const home = roomHomePoint("living");
@@ -1828,6 +1867,8 @@ export function IsometricRoomStage({
       let targetPoi: PoiId | null = targetRoom === "garden" ? "deck" : null;
       let intoBed = false;
       let intoPond = false;
+      let treatPos: Point | undefined;
+      let treatId: string | null | undefined;
 
       if (pending) {
         if (pending.kind === "pond") {
@@ -1860,7 +1901,13 @@ export function IsometricRoomStage({
           arriveActivity = pending.arriveActivity ?? "idle";
           arriveFacing = pending.arriveFacing ?? null;
           targetPoi = pending.targetPoi ?? null;
+          treatPos = pending.treatPos;
+          treatId = pending.treatId;
         }
+      }
+
+      if (treatPos) {
+        treatEatTargetRef.current.set(pet.id, { pos: treatPos, treatId: treatId ?? null });
       }
 
       if (reducedRef.current) {
@@ -1882,8 +1929,9 @@ export function IsometricRoomStage({
           spawnSplashes("cottage", POND_CENTER.x, POND_CENTER.y - 0.8);
           schedulePetRoam(pet.id, SWIM_MIN_MS, SWIM_MAX_MS);
         } else if (arriveActivity === "eating") {
-          startEatingChoreography(pet.id, wingForRoom(targetRoom), false);
+          startEatingChoreography(pet.id, wingForRoom(targetRoom), Boolean(treatPos));
         } else if (intoBed) {
+          if (pet.id === selectedPetIdRef.current) sayLocal(napSpeechLine(pet.species));
           schedulePetRoam(pet.id, NAP_MIN_MS, NAP_MAX_MS);
         } else {
           schedulePetRoam(pet.id, 5000, 9000);
@@ -2057,6 +2105,9 @@ export function IsometricRoomStage({
               startEatingChoreography(pet.id, res.activeWing, Boolean(treatEatTargetRef.current.get(pet.id)));
             } else if (res.motion.activity === "napping") {
               playNap();
+              if (res.motion.inBed && pet.id === selectedPetIdRef.current) {
+                sayLocal(napSpeechLine(pet.species));
+              }
               schedulePetRoam(pet.id, NAP_MIN_MS, NAP_MAX_MS);
             } else if (res.motion.activity === "swimming") {
               playSplash();
@@ -2162,6 +2213,9 @@ export function IsometricRoomStage({
               startEatingChoreography(pet.id, wing, Boolean(treatEatTargetRef.current.get(pet.id)));
             } else if (step.state.activity === "napping") {
               playNap();
+              if (step.state.inBed && pet.id === selectedPetIdRef.current) {
+                sayLocal(napSpeechLine(pet.species));
+              }
               schedulePetRoam(pet.id, NAP_MIN_MS, NAP_MAX_MS);
             } else if (step.state.activity === "swimming") {
               playSplash();
@@ -2440,6 +2494,7 @@ export function IsometricRoomStage({
     if (selUi?.isClimbing && selUi.climbingToRoom) {
       return `Heading to ${ROOMS[selUi.climbingToRoom].label}… 🐾`;
     }
+    if (selUi?.activity === "napping" && selUi?.inBed) return napSpeechLine(selectedPet.species);
     if (selectedPet.species === "cat") return catFlashback ? "Tap me for a throwback! 📔" : "*soft purr loaf* 🐾";
     if (selectedPet.species === "bunny") {
       const pendingGift = hiddenGifts.find((g) => g.isForViewer && !g.foundAt);
@@ -2459,7 +2514,6 @@ export function IsometricRoomStage({
     if (selVisualRoom === "courtyard") return "Sunny yard! Check mailbox or lawn 🌻";
     if (selVisualRoom === "kitchen") return `Pantry has ${pantryTreats.length} treat${pantryTreats.length === 1 ? "" : "s"}! 🧺`;
     if (selVisualRoom === "observatory") return "Tap the telescope to view chapters! 🔭";
-    if (selUi?.activity === "napping") return "*soft snores in the straw bed* zZz";
     if (latestPartnerNote) return `${latestPartnerNote.partnerName}: “${latestPartnerNote.note}”`;
     if (petMood === "hibernating") return "Zzz... a check-in would wake me up.";
     if (petMood === "sleepy") return "*yawn* I missed you two...";
@@ -2540,7 +2594,25 @@ export function IsometricRoomStage({
           : `Ooh! A tossed treat for ${petLabel(eater)}! 🌾`,
       );
       if ((petRoomsRef.current.get(eater.id) ?? eater.room) !== floorId) {
-        requestMovePet(eater.id, floorId, { kind: "walk", point: landing, arriveActivity: "eating" });
+        const intent = buildTreatMoveIntent(landing, treatId, 50);
+        if (serverPetRoomsRef.current.get(eater.id) === floorId) {
+          commandPetWalk(
+            eater.id,
+            intent.point,
+            {
+              room: floorId,
+              speed: RUN_SPEED,
+              onArrive: intent.arriveActivity,
+              arriveFacing: intent.arriveFacing,
+              targetPoi: null,
+              treatPos: intent.treatPos,
+              treatId: intent.treatId,
+            },
+            true,
+          );
+          return;
+        }
+        requestMovePet(eater.id, floorId, intent);
         return;
       }
       commandPetWalk(
@@ -2840,15 +2912,15 @@ export function IsometricRoomStage({
       return;
     }
 
-    // If a pantry treat is armed for tossing, drag preview immediately!
+    // If a pantry treat is armed for tossing, drag preview immediately (even over hotspots)!
     if (activeTreatId) {
       const plane = wingPlaneRefs.current[wing];
       if (plane) {
         const pt = pointerToWingPct(e, plane);
-        const floorId = hitTestWingFloor(pt, wing);
-        if (floorId) {
-          setDragTreat({ wing, room: floorId, pos: pt, treatId: activeTreatId });
-        }
+        const floorId = hitTestWingFloor(pt, wing) ?? nearestWingFloorForY(pt.y, wing);
+        const nextDrag = { wing, room: floorId, pos: pt, treatId: activeTreatId };
+        dragTreatRef.current = nextDrag;
+        setDragTreat(nextDrag);
       }
       return;
     }
@@ -2883,8 +2955,10 @@ export function IsometricRoomStage({
       const plane = wingPlaneRefs.current[wing];
       if (plane) {
         const pt = pointerToWingPct(e, plane);
-        const floorId = hitTestWingFloor(pt, wing);
-        if (floorId) setDragTreat({ wing, room: floorId, pos: pt, treatId: activeTreatId });
+        const floorId = hitTestWingFloor(pt, wing) ?? nearestWingFloorForY(pt.y, wing);
+        const nextDrag = { wing, room: floorId, pos: pt, treatId: activeTreatId };
+        dragTreatRef.current = nextDrag;
+        setDragTreat(nextDrag);
       }
       return;
     }
@@ -2902,6 +2976,7 @@ export function IsometricRoomStage({
     // Armed pantry treat drop anywhere across 6 rooms!
     if (activeTreatId && dragTreatRef.current?.treatId === activeTreatId) {
       const curDrag = dragTreatRef.current;
+      dragTreatRef.current = null;
       setDragTreat(null);
       handleTreatDropOnFloor(curDrag.wing, curDrag.room, curDrag.pos, activeTreatId);
       return;
@@ -3622,6 +3697,9 @@ export function IsometricRoomStage({
         );
       });
 
+  const blockHotspots = decorateMode || Boolean(armedTreatId);
+  const hotspotBlockClass = blockHotspots ? "pointer-events-none" : "";
+
   // Render hidden gift sparkle badges for unfound gifts meant for the viewer on this wing
   const renderHiddenGifts = (wing: WingId) =>
     hiddenGifts
@@ -3641,7 +3719,7 @@ export function IsometricRoomStage({
             aria-label={`Discover hidden gift in ${ROOMS[gift.room].label}`}
             title="Psst! Tap to open a hidden gift!"
             className={`absolute grid h-[30px] w-[30px] -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border-[1.5px] border-ink bg-[#FFF9E6]/95 text-[14px] shadow-[0_2px_0_var(--color-ink)] animate-[mw-gift-wiggle_1.8s_ease-in-out_infinite] outline-none focus-visible:ring-2 focus-visible:ring-yolk ${
-              decorateMode ? "pointer-events-none opacity-40" : ""
+              decorateMode ? "pointer-events-none opacity-40" : hotspotBlockClass
             }`}
             style={{ left: `${pt.x}%`, top: `${pt.y}%`, zIndex: 990 }}
           >
@@ -3944,7 +4022,9 @@ export function IsometricRoomStage({
               onOpenSheet("pet");
             }}
             aria-label={`${selectedName}, ${plateProgress.label}. Open pet status.`}
-            className="pointer-events-auto absolute flex min-h-[24px] cursor-pointer items-start justify-center pt-[2px] outline-none select-none focus-visible:rounded-[8px] focus-visible:ring-2 focus-visible:ring-yolk"
+            className={`absolute flex min-h-[24px] cursor-pointer items-start justify-center pt-[2px] outline-none select-none focus-visible:rounded-[8px] focus-visible:ring-2 focus-visible:ring-yolk ${
+              blockHotspots ? "pointer-events-none" : "pointer-events-auto"
+            }`}
             style={{ left: "10px", top: "10px", zIndex: 1035 }}
           >
             <span
@@ -3984,7 +4064,7 @@ export function IsometricRoomStage({
             aria-live="polite"
             data-duck-bubble="true"
             className={`absolute z-[1040] max-w-[min(216px,58%)] animate-[mw-fade-in_.2s_ease-out] ${
-              bubbleCta ? "pointer-events-auto" : "pointer-events-none"
+              bubbleCta && !blockHotspots ? "pointer-events-auto" : "pointer-events-none"
             }`}
             style={{ left: "10px", top: "10px" }}
           >
@@ -4051,7 +4131,7 @@ export function IsometricRoomStage({
 
   // Wing doorway edge portal pills (hidden when both wings sit side-by-side on desktop)
   const renderEdgePortals = (wing: WingId) =>
-    decorateMode || sideBySide
+    blockHotspots || sideBySide
       ? null
       : ALL_WING_ROOMS[wing].map((r) => {
           const p = PORTAL_EDGE_LABELS[r];
@@ -4210,7 +4290,7 @@ export function IsometricRoomStage({
           type="button"
           onClick={onLeftWindowTap}
           aria-label={`Check ${partners.you.cityLabel} window (${partners.you.name}, ${leftTime})`}
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ROOM_HOTSPOTS.leftWindow.left}%`,
             top: `${ROOM_HOTSPOTS.leftWindow.top}%`,
@@ -4263,7 +4343,7 @@ export function IsometricRoomStage({
           type="button"
           onClick={onRightWindowTap}
           aria-label={`Check ${partners.partner.cityLabel} window (${partners.partner.name}, ${rightTime})`}
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ROOM_HOTSPOTS.rightWindow.left}%`,
             top: `${ROOM_HOTSPOTS.rightWindow.top}%`,
@@ -4310,7 +4390,7 @@ export function IsometricRoomStage({
               onAction("prompt");
             }}
             aria-label="Open today's daily prompt"
-            className="absolute cursor-pointer touch-manipulation outline-none transition-[transform,opacity] duration-150 hover:scale-110 active:scale-95"
+            className={`absolute cursor-pointer touch-manipulation outline-none transition-[transform,opacity] duration-150 hover:scale-110 active:scale-95 ${hotspotBlockClass}`}
             style={{ left: `${PROMPT_ENVELOPE_ANCHOR.x}%`, top: `${PROMPT_ENVELOPE_ANCHOR.y}%`, transform: "translate(-50%, -50%)", zIndex: 765 }}
           >
             <span className="relative grid h-[28px] w-[28px] place-items-center rounded-[6px] border-[1.5px] border-ink bg-[#FFFDF5] shadow-[0_2px_0_var(--color-ink)] animate-[mw-envelope-bob_2.1s_ease-in-out_infinite]">
@@ -4332,7 +4412,7 @@ export function IsometricRoomStage({
             onOpenSheet("quests");
           }}
           aria-label={`Open Calendar and Daily Quests (${calHeader}, ${couple.currentStreak} day streak)`}
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ROOM_HOTSPOTS.calendar.left}%`,
             top: `${ROOM_HOTSPOTS.calendar.top}%`,
@@ -4378,7 +4458,7 @@ export function IsometricRoomStage({
             }
           }}
           aria-label="Check souvenir shelf"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ROOM_HOTSPOTS.shelf.left}%`,
             top: `${ROOM_HOTSPOTS.shelf.top}%`,
@@ -4391,11 +4471,11 @@ export function IsometricRoomStage({
           const anchor = shelfAnchorFor(slotId, i);
           const jKey = jiggleKeys[`souvenir-${item.id}`] ?? 0;
           return (
-            <div key={item.id} className={`absolute aspect-square animate-[mw-pop-in_.4s_ease-out] ${decorateMode ? "pointer-events-none" : ""}`} style={{ ...anchorStyle(anchor), zIndex: 715 }}>
+            <div key={item.id} className={`absolute aspect-square animate-[mw-pop-in_.4s_ease-out] ${hotspotBlockClass}`} style={{ ...anchorStyle(anchor), zIndex: 715 }}>
               <button
                 key={`s-${jKey}`}
                 type="button"
-                tabIndex={decorateMode ? -1 : 0}
+                tabIndex={blockHotspots ? -1 : 0}
                 onClick={() => {
                   bumpJiggle(`souvenir-${item.id}`);
                   const rx = SOUVENIR_REACTIONS[item.itemKey] ?? { line: `${item.name}! So cozy 💛`, effect: "maple" as const };
@@ -4425,7 +4505,7 @@ export function IsometricRoomStage({
           type="button"
           onClick={onBedTap}
           aria-label="Tuck pet into straw bed"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ROOM_HOTSPOTS.bed.left}%`,
             top: `${ROOM_HOTSPOTS.bed.top}%`,
@@ -4447,7 +4527,7 @@ export function IsometricRoomStage({
             sayLocal("*rustle rustle* Fresh indoor leaves! 🌿");
           }}
           aria-label="Rustle the potted plant"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ROOM_HOTSPOTS.plant.left}%`,
             top: `${ROOM_HOTSPOTS.plant.top}%`,
@@ -4482,7 +4562,7 @@ export function IsometricRoomStage({
             ref={bowlBtnRef}
             type="button"
             data-bowl-hitbox="true"
-            tabIndex={decorateMode ? -1 : 0}
+            tabIndex={blockHotspots ? -1 : 0}
             onPointerDown={onBowlPointerDown}
             onPointerMove={onBowlPointerMove}
             onPointerUp={onBowlPointerUp}
@@ -4491,7 +4571,7 @@ export function IsometricRoomStage({
             aria-label={isStarterEgg ? "Food bowl waiting for hatching" : `Food bowl (${bowl.state}). Hold to pour fast check-in, tap for menu, or drag a treat.`}
             aria-expanded={!isStarterEgg && bowlMenuOpen}
             className={`absolute cursor-pointer touch-none outline-none focus-visible:rounded-full focus-visible:ring-2 focus-visible:ring-yolk ${
-              decorateMode ? "pointer-events-none" : "pointer-events-auto"
+              blockHotspots ? "pointer-events-none" : "pointer-events-auto"
             }`}
             style={{
               left: `${BOWL_HITBOX_PCT.left}%`,
@@ -4520,8 +4600,8 @@ export function IsometricRoomStage({
               }}
               aria-label={`Feeding status: You ${mineFed ? "fed" : "hungry"}, ${otherFirstName} ${otherFed ? "fed" : "waiting"}.`}
               className={`absolute top-[99%] left-1/2 flex min-h-[24px] min-w-[36px] -translate-x-1/2 cursor-pointer items-start justify-center pt-[2px] outline-none transition-opacity duration-150 select-none ${
-                hideBowlCarePipsNow ? "pointer-events-none opacity-0" : "pointer-events-auto opacity-100"
-              }`}
+                hideBowlCarePipsNow || blockHotspots ? "pointer-events-none" : "pointer-events-auto"
+              } ${hideBowlCarePipsNow ? "opacity-0" : "opacity-100"}`}
             >
               <span className="inline-flex items-center gap-[4px] rounded-full border-[1.5px] border-ink bg-[#FFFDF5]/95 px-[5px] py-[2.5px] shadow-[0_1.5px_0_var(--color-ink)]">
                 <span aria-hidden="true" className={`inline-block h-[7px] w-[7px] rounded-full border border-ink ${mineFed ? "bg-yolk" : "bg-[#EAE3D2]"}`} />
@@ -4533,7 +4613,7 @@ export function IsometricRoomStage({
 
         {/* Tiny Suitcase (<= 14d left) */}
         {showSuitcase ? (
-          <div className={`absolute aspect-square animate-[mw-pop-in_.5s_ease-out] ${decorateMode ? "pointer-events-none" : ""}`} style={{ ...anchorStyle(SUITCASE_ANCHOR), zIndex: depthZ(SUITCASE_ANCHOR.bottom) }}>
+          <div className={`absolute aspect-square animate-[mw-pop-in_.5s_ease-out] ${hotspotBlockClass}`} style={{ ...anchorStyle(SUITCASE_ANCHOR), zIndex: depthZ(SUITCASE_ANCHOR.bottom) }}>
             <button
               type="button"
               onClick={() => {
@@ -4554,7 +4634,7 @@ export function IsometricRoomStage({
         {showAdoptionBasket ? (
           <div
             data-adoption-basket="true"
-            className={`absolute aspect-square ${decorateMode ? "pointer-events-none opacity-45" : ""}`}
+            className={`absolute aspect-square ${decorateMode ? "pointer-events-none opacity-45" : hotspotBlockClass}`}
             style={{ ...anchorStyle(ADOPTION_BASKET_ANCHOR), zIndex: depthZ(ADOPTION_BASKET_ANCHOR.bottom) }}
           >
             <button
@@ -4586,7 +4666,7 @@ export function IsometricRoomStage({
             onOpenSheet("memories");
           }}
           aria-label="Open Memories scrapbook"
-          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`group absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{ left: `${LOFT_HOTSPOTS.desk.left}%`, top: `${LOFT_HOTSPOTS.desk.top}%`, width: `${LOFT_HOTSPOTS.desk.width}%`, height: `${LOFT_HOTSPOTS.desk.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
@@ -4603,7 +4683,7 @@ export function IsometricRoomStage({
             onOpenSheet("memories");
           }}
           aria-label="Open Polaroid memories"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{ left: `${LOFT_HOTSPOTS.corkboard.left}%`, top: `${LOFT_HOTSPOTS.corkboard.top}%`, width: `${LOFT_HOTSPOTS.corkboard.width}%`, height: `${LOFT_HOTSPOTS.corkboard.height}%`, zIndex: 535 }}
         />
         <button
@@ -4614,7 +4694,7 @@ export function IsometricRoomStage({
             onOpenSheet("shop");
           }}
           aria-label={`Open Shop and Wardrobe (${couple.starsBalance} shared stars)`}
-          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`group absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{ left: `${LOFT_HOTSPOTS.trunk.left}%`, top: `${LOFT_HOTSPOTS.trunk.top}%`, width: `${LOFT_HOTSPOTS.trunk.width}%`, height: `${LOFT_HOTSPOTS.trunk.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
@@ -4631,7 +4711,7 @@ export function IsometricRoomStage({
             onOpenSheet("journey");
           }}
           aria-label="Open Journey, Milestones and Settings"
-          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`group absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{ left: `${LOFT_HOTSPOTS.map.left}%`, top: `${LOFT_HOTSPOTS.map.top}%`, width: `${LOFT_HOTSPOTS.map.width}%`, height: `${LOFT_HOTSPOTS.map.height}%`, zIndex: 535 }}
         >
           {!decorateMode ? (
@@ -4648,7 +4728,7 @@ export function IsometricRoomStage({
             sayLocal(`Same stars over ${partners.you.cityLabel} & ${partners.partner.cityLabel} tonight ✨`);
           }}
           aria-label="Look through starry skylight"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{ left: `${LOFT_HOTSPOTS.skylight.left}%`, top: `${LOFT_HOTSPOTS.skylight.top}%`, width: `${LOFT_HOTSPOTS.skylight.width}%`, height: `${LOFT_HOTSPOTS.skylight.height}%`, zIndex: 455 }}
         />
 
@@ -4658,7 +4738,7 @@ export function IsometricRoomStage({
           data-garden-pond="true"
           onClick={onPondTap}
           aria-label="Send selected pet swimming in the pond"
-          className={`absolute cursor-pointer rounded-[50%] outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer rounded-[50%] outline-none ${hotspotBlockClass}`}
           style={{ left: `${GARDEN_HOTSPOTS.pond.left}%`, top: `${GARDEN_HOTSPOTS.pond.top}%`, width: `${GARDEN_HOTSPOTS.pond.width}%`, height: `${GARDEN_HOTSPOTS.pond.height}%`, zIndex: 335 }}
         />
         {anyoneSwimming ? (
@@ -4682,7 +4762,7 @@ export function IsometricRoomStage({
               zIndex={zIndex}
               jiggleKey={jiggleKeys[`decor-${item.id}`] ?? 0}
               toggles={decorToggles}
-              decorateMode={decorateMode}
+              decorateMode={blockHotspots}
               onTap={onDecorTap}
             />
           );
@@ -4821,7 +4901,7 @@ export function IsometricRoomStage({
             onOpenSheet("journey");
           }}
           aria-label="Look through brass telescope to open Chapters and Journey"
-          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`group absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.telescope.left}%`,
             top: `${ANNEX_HOTSPOTS.telescope.top}%`,
@@ -4848,7 +4928,7 @@ export function IsometricRoomStage({
           data-portal="skybridge"
           onClick={() => onWingPortalTap("observatory", "garden")}
           aria-label="Cross skybridge back to 3F Conservatory"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.skybridge.left}%`,
             top: `${ANNEX_HOTSPOTS.skybridge.top}%`,
@@ -4868,7 +4948,7 @@ export function IsometricRoomStage({
             onOpenSheet("pantry");
           }}
           aria-label={`Open Pantry and Feast (${pantryTreats.length} treats)`}
-          className={`group absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`group absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.kitchenCounter.left}%`,
             top: `${ANNEX_HOTSPOTS.kitchenCounter.top}%`,
@@ -4890,7 +4970,7 @@ export function IsometricRoomStage({
           data-portal="kitchen-door"
           onClick={() => onWingPortalTap("kitchen", "loft")}
           aria-label="Walk back to 2F Loft"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.kitchenDoor.left}%`,
             top: `${ANNEX_HOTSPOTS.kitchenDoor.top}%`,
@@ -4909,7 +4989,7 @@ export function IsometricRoomStage({
             sayLocal("Warm kitchen breeze & herbs on the sill! 🌿");
           }}
           aria-label="Check sunlit kitchen window"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.kitchenWindow.left}%`,
             top: `${ANNEX_HOTSPOTS.kitchenWindow.top}%`,
@@ -4928,7 +5008,7 @@ export function IsometricRoomStage({
             onOpenSheet("memories");
           }}
           aria-label="Open mailbox and memories"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.mailbox.left}%`,
             top: `${ANNEX_HOTSPOTS.mailbox.top}%`,
@@ -4950,7 +5030,7 @@ export function IsometricRoomStage({
           data-portal="courtyard-gate"
           onClick={() => onWingPortalTap("courtyard", "living")}
           aria-label="Open wooden gate back to 1F Living"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.gate.left}%`,
             top: `${ANNEX_HOTSPOTS.gate.top}%`,
@@ -4983,7 +5063,7 @@ export function IsometricRoomStage({
             });
           }}
           aria-label="Inspect cozy doghouse"
-          className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+          className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
           style={{
             left: `${ANNEX_HOTSPOTS.doghouse.left}%`,
             top: `${ANNEX_HOTSPOTS.doghouse.top}%`,
@@ -4997,7 +5077,7 @@ export function IsometricRoomStage({
         {feastTray ? (
           <div
             data-feast-tray="true"
-            className={`absolute aspect-square ${decorateMode ? "pointer-events-none opacity-45" : ""}`}
+            className={`absolute aspect-square ${decorateMode ? "pointer-events-none opacity-45" : hotspotBlockClass}`}
             style={{ ...anchorStyle(FEAST_TRAY_ANCHOR), zIndex: depthZ(FEAST_TRAY_ANCHOR.bottom) - 1 }}
           >
             <button
@@ -5029,7 +5109,7 @@ export function IsometricRoomStage({
               onOpenSheet("pantry");
             }}
             aria-label="Open Pantry Feast on the picnic lawn"
-            className={`absolute cursor-pointer outline-none ${decorateMode ? "pointer-events-none" : ""}`}
+            className={`absolute cursor-pointer outline-none ${hotspotBlockClass}`}
             style={{
               left: `${ANNEX_HOTSPOTS.picnicLawn.left}%`,
               top: `${ANNEX_HOTSPOTS.picnicLawn.top}%`,
@@ -5054,7 +5134,7 @@ export function IsometricRoomStage({
               zIndex={zIndex}
               jiggleKey={jiggleKeys[`decor-${item.id}`] ?? 0}
               toggles={decorToggles}
-              decorateMode={decorateMode}
+              decorateMode={blockHotspots}
               onTap={onDecorTap}
             />
           );

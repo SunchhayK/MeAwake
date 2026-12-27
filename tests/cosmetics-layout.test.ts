@@ -11,6 +11,7 @@ import { duckCoatFilter, petImmersionClipPath, resolveRenderableWearables } from
 import {
   ANNEX_IMAGE,
   COTTAGE_IMAGE,
+  COTTAGE_WH_RATIO,
   DECOR_SLOT_ANCHORS,
   FLOOR_BANDS,
   HAT_FIT,
@@ -320,14 +321,23 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
       size: 19.0,
     });
     expect(DECOR_SLOT_ANCHORS["observatory:wall_railing"]).toMatchObject({ x: 64.2, bottom: 25.0, size: 10.4 });
-    expect(DECOR_SLOT_ANCHORS["garden:floor_left"]).toMatchObject({ x: 37.0, bottom: 36.0 });
+    expect(DECOR_SLOT_ANCHORS["garden:floor_left"]).toMatchObject({ x: 38.6, bottom: 36.4, size: 11.2 });
     expect(DECOR_SLOT_ANCHORS["garden:floor_front"]).toMatchObject({ x: 52.5, bottom: 42.6 });
+    expect(DECOR_SLOT_ANCHORS["observatory:floor_front"]).toMatchObject({ x: 59.0, bottom: 35.6, size: 10.8 });
     expect(SHELF_ANCHORS.map((s) => ({ x: s.x, bottom: s.bottom, size: s.size }))).toEqual([
-      { x: 39.2, bottom: 71.5, size: 4.3 },
-      { x: 42.1, bottom: 70.7, size: 4.3 },
-      { x: 45.0, bottom: 69.9, size: 4.3 },
-      { x: 47.9, bottom: 69.1, size: 4.3 },
+      { x: 41.2, bottom: 71.4, size: 3.4 },
+      { x: 43.0, bottom: 70.9, size: 3.4 },
+      { x: 44.8, bottom: 70.4, size: 3.4 },
+      { x: 46.6, bottom: 69.9, size: 3.4 },
     ]);
+    for (const [i, s] of SHELF_ANCHORS.entries()) {
+      expect(s.x, `shelf_${i + 1}.x`).toBeGreaterThanOrEqual(40.5);
+      expect(s.x, `shelf_${i + 1}.x`).toBeLessThanOrEqual(47.2);
+      expect(s.bottom, `shelf_${i + 1}.bottom`).toBeGreaterThanOrEqual(69.5);
+      expect(s.bottom, `shelf_${i + 1}.bottom`).toBeLessThanOrEqual(71.8);
+      const top = s.bottom - s.size * COTTAGE_WH_RATIO * (1 - s.padBottom);
+      expect(top, `shelf_${i + 1}.top`).toBeGreaterThanOrEqual(67.8);
+    }
     expect(SOUVENIR_REACTIONS.souvenir_bagel?.line).toBe("Still warm from the bakery! 🥯");
     expect(SOUVENIR_REACTIONS.souvenir_maple_leaf?.line).toBe("Crisp autumn keepsake 🍁");
     expect(SOUVENIR_REACTIONS.souvenir_mini_poutine?.line).toBe("Squeaky cheese curds! 🍟");
