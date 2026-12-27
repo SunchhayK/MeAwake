@@ -334,6 +334,227 @@ export function playChime(): void {
   });
 }
 
+export type PetVoiceSpecies = "duck" | "cat" | "bunny" | "frog" | "corgi";
+
+/** Soft gentle cat chirp/meow with a subtle warm purr underneath. */
+export function playMeow(): void {
+  if (throttled("meow", 160)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const now = ac.currentTime;
+
+  const osc = ac.createOscillator();
+  const filter = ac.createBiquadFilter();
+  const gain = ac.createGain();
+
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(520, now);
+  osc.frequency.exponentialRampToValueAtTime(780, now + 0.065);
+  osc.frequency.exponentialRampToValueAtTime(490, now + 0.21);
+
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(1850, now);
+  filter.Q.setValueAtTime(1.2, now);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.07, now + 0.025);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
+
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(ac.destination);
+  osc.start(now);
+  osc.stop(now + 0.24);
+
+  // Subtle cozy purr rumble tail
+  tone(ac, { type: "triangle", freq: 180, endFreq: 155, startOffset: 0.08, duration: 0.14, volume: 0.022 });
+}
+
+/** Light bouncy bunny hop boing followed by a tiny nose squeak. */
+export function playBunnyHop(): void {
+  if (throttled("bunny", 140)) return;
+  const ac = getContext();
+  if (!ac) return;
+  tone(ac, { type: "sine", freq: 280, endFreq: 640, startOffset: 0, duration: 0.1, volume: 0.06 });
+  tone(ac, { type: "sine", freq: 760, endFreq: 960, startOffset: 0.075, duration: 0.055, volume: 0.042 });
+}
+
+/** Cozy two-tone frog ribbit croak. */
+export function playRibbit(): void {
+  if (throttled("ribbit", 180)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const croak = (offset: number, startFreq: number, endFreq: number, dur: number) => {
+    const start = ac.currentTime + offset;
+    const osc = ac.createOscillator();
+    const filter = ac.createBiquadFilter();
+    const gain = ac.createGain();
+
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(startFreq, start);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, start + dur);
+
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(640, start);
+    filter.Q.setValueAtTime(3.0, start);
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(0.062, start + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur + 0.015);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(start);
+    osc.stop(start + dur + 0.025);
+  };
+  croak(0, 155, 250, 0.085);
+  croak(0.11, 190, 300, 0.095);
+}
+
+/** Playful tiny corgi double-yip bark. */
+export function playCorgiBark(): void {
+  if (throttled("bark", 180)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const yip = (offset: number, base: number, peak: number, end: number) => {
+    const start = ac.currentTime + offset;
+    const osc = ac.createOscillator();
+    const filter = ac.createBiquadFilter();
+    const gain = ac.createGain();
+
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(base, start);
+    osc.frequency.exponentialRampToValueAtTime(peak, start + 0.03);
+    osc.frequency.exponentialRampToValueAtTime(end, start + 0.09);
+
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(1100, start);
+    filter.Q.setValueAtTime(1.6, start);
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(0.072, start + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.1);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(start);
+    osc.stop(start + 0.11);
+  };
+  yip(0, 430, 620, 340);
+  yip(0.13, 470, 690, 360);
+}
+
+/** Warm gentle rattling pour ticks for filling the kibble bowl. */
+export function playPourKibble(): void {
+  if (throttled("kibble", 260)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const pitches = [480, 560, 420, 610, 510, 450];
+  pitches.forEach((freq, i) => {
+    tone(ac, {
+      type: "triangle",
+      freq,
+      endFreq: freq * 0.55,
+      startOffset: i * 0.042,
+      duration: 0.032,
+      volume: Math.max(0.025, 0.048 - i * 0.003),
+    });
+  });
+}
+
+/** Soft wicker shake rustle for opening or rummaging in the picnic basket. */
+export function playBasketRustle(): void {
+  if (throttled("basket", 200)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const now = ac.currentTime;
+  const src = ac.createBufferSource();
+  src.buffer = getNoiseBuffer(ac);
+  const filter = ac.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.setValueAtTime(1400, now);
+  filter.frequency.exponentialRampToValueAtTime(950, now + 0.1);
+  filter.frequency.exponentialRampToValueAtTime(1500, now + 0.21);
+  filter.Q.setValueAtTime(1.8, now);
+  const gain = ac.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.055, now + 0.03);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ac.destination);
+  src.start(now);
+  src.stop(now + 0.25);
+
+  tone(ac, { type: "triangle", freq: 300, endFreq: 240, startOffset: 0.03, duration: 0.045, volume: 0.024 });
+  tone(ac, { type: "triangle", freq: 350, endFreq: 270, startOffset: 0.11, duration: 0.045, volume: 0.024 });
+}
+
+/** Sparkling hidden-gift discovery arpeggio. */
+export function playGiftChime(): void {
+  if (throttled("gift", 350)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const notes = [523.25, 659.25, 783.99, 1046.5, 1174.66, 1567.98];
+  notes.forEach((freq, i) => {
+    tone(ac, {
+      type: i % 2 === 0 ? "triangle" : "sine",
+      freq,
+      startOffset: i * 0.055,
+      duration: i === notes.length - 1 ? 0.42 : 0.24,
+      volume: i === notes.length - 1 ? 0.052 : 0.046,
+    });
+  });
+}
+
+/** Cozy upbeat picnic bell chord fanfare. */
+export function playFeastFanfare(): void {
+  if (throttled("feast", 450)) return;
+  const ac = getContext();
+  if (!ac) return;
+  const pickup = [349.23, 440.0, 523.25];
+  pickup.forEach((freq, i) => {
+    tone(ac, { type: "triangle", freq, startOffset: i * 0.045, duration: 0.16, volume: 0.05 });
+  });
+  const chord = [698.46, 880.0, 1046.5];
+  chord.forEach((freq, i) => {
+    tone(ac, { type: "sine", freq, startOffset: 0.14 + i * 0.02, duration: 0.48, volume: 0.042 });
+  });
+}
+
+/** Soft wooden doorway click and footsteps for room transitions. */
+export function playDoorStep(): void {
+  if (throttled("doorstep", 180)) return;
+  const ac = getContext();
+  if (!ac) return;
+  tone(ac, { type: "triangle", freq: 360, endFreq: 190, startOffset: 0, duration: 0.055, volume: 0.05 });
+  tone(ac, { type: "sine", freq: 220, endFreq: 110, startOffset: 0.08, duration: 0.045, volume: 0.036 });
+  tone(ac, { type: "sine", freq: 250, endFreq: 125, startOffset: 0.17, duration: 0.045, volume: 0.032 });
+}
+
+/** Dispatches the cozy chiptune voice SFX for a given pet species. */
+export function playPetVoice(species: PetVoiceSpecies): void {
+  switch (species) {
+    case "duck":
+      playQuack();
+      break;
+    case "cat":
+      playMeow();
+      break;
+    case "bunny":
+      playBunnyHop();
+      break;
+    case "frog":
+      playRibbit();
+      break;
+    case "corgi":
+      playCorgiBark();
+      break;
+  }
+}
+
 // -------------------- Looping Lo-Fi Pentatonic Record Player --------------------
 
 const LOFI_NOTES = [
