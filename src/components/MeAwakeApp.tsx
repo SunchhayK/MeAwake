@@ -92,6 +92,17 @@ function guessAwakeStatus(timeZone: string): "awake" | "asleep" {
   return h >= 6 && h < 23 ? "awake" : "asleep";
 }
 
+export function shouldAcceptPolledState(input: {
+  versionAtStart: number;
+  currentVersion: number;
+  prevRevision: number;
+  nextRevision: number;
+}): boolean {
+  if (input.currentVersion !== input.versionAtStart) return false;
+  if (input.nextRevision < input.prevRevision) return false;
+  return true;
+}
+
 function petDisplayName(pet: PetDTO): string {
   return pet.name?.trim() || (pet.species === "duck" && pet.stage === "egg" ? "Egg" : SPECIES_CATALOG[pet.species].label);
 }
@@ -127,6 +138,7 @@ export function MeAwakeApp() {
   const lastSyncTokenRef = useRef<string | null>(null);
   const prevPetRoomsRef = useRef<Map<string, RoomId>>(new Map());
   const inFlightMoveRef = useRef(0);
+  const mutationVersionRef = useRef(0);
   const floorRatiosRef = useRef<Record<RoomId, number>>({
     garden: 0,
     loft: 0,
@@ -206,6 +218,7 @@ export function MeAwakeApp() {
 
   const syncState = useCallback(
     (next: RoomStateResponse) => {
+      mutationVersionRef.current += 1;
       syncPetRoomTracking(next);
       setRoom(next);
     },
@@ -266,9 +279,9 @@ export function MeAwakeApp() {
     [router],
   );
 
-  // Composite syncToken / revision polling with stale-revision guard.
+  // Composite syncToken / revision polling with stale-revision and in-flight mutation guards.
   const load = useCallback(async () => {
-    const moveVersionAtStart = inFlightMoveRef.current;
+    const versionAtStart = mutationVersionRef.current;
     const token = lastSyncTokenRef.current;
     const rev = revisionRef.current;
     const url = token
@@ -278,7 +291,7 @@ export function MeAwakeApp() {
         : "/api/room";
     try {
       const data = await apiRequest<RoomStateResponse | RoomUnchangedResponse>(url);
-      if (inFlightMoveRef.current !== moveVersionAtStart) return;
+      if (mutationVersionRef.current !== versionAtStart) return;
       if ("unchanged" in data && data.unchanged) {
         if (typeof data.revision === "number") revisionRef.current = data.revision;
         if (data.syncToken) lastSyncTokenRef.current = data.syncToken;
@@ -287,14 +300,14 @@ export function MeAwakeApp() {
 
       const next = data as RoomStateResponse;
       const nextRev = next.house?.revision;
-      const nextToken = next.house?.syncToken ?? null;
       const prevRev = revisionRef.current;
-      const prevToken = lastSyncTokenRef.current;
       if (
-        typeof nextRev === "number" &&
-        prevRev !== null &&
-        nextRev < prevRev &&
-        !(nextToken !== null && prevToken !== null && nextToken !== prevToken)
+        !shouldAcceptPolledState({
+          versionAtStart,
+          currentVersion: mutationVersionRef.current,
+          prevRevision: prevRev ?? -1,
+          nextRevision: typeof nextRev === "number" ? nextRev : prevRev ?? -1,
+        })
       ) {
         return;
       }
@@ -432,6 +445,7 @@ export function MeAwakeApp() {
       const prevMovedBy = targetPet.movedBy;
       const prevMovedAt = targetPet.movedAt;
       const moveId = ++inFlightMoveRef.current;
+      mutationVersionRef.current += 1;
 
       prevPetRoomsRef.current.set(targetPet.id, targetRoom);
       setRoom((prev) =>
@@ -463,6 +477,7 @@ export function MeAwakeApp() {
       apiRequest<MovePetResponse>("/api/pet/move", "POST", { petId: targetPet.id, room: targetRoom })
         .then((res) => {
           if (inFlightMoveRef.current !== moveId) return;
+          mutationVersionRef.current += 1;
           syncPetRoomTracking(res.state);
           setRoom(res.state);
         })
@@ -493,6 +508,7 @@ export function MeAwakeApp() {
 
   const applyMutation = useCallback(
     (res: MutationResponse, opts: { quiet?: boolean } = {}) => {
+      mutationVersionRef.current += 1;
       syncPetRoomTracking(res.state);
       setRoom(res.state);
       const fb = res.feedback;
@@ -604,6 +620,7 @@ export function MeAwakeApp() {
   );
 
   const onEvolutionSeen = useCallback(async () => {
+    mutationVersionRef.current += 1;
     const res = await apiRequest<{ ok: true; state: RoomStateResponse }>("/api/evolution/seen", "POST");
     syncState(res.state);
     setReactKey((k) => k + 1);
@@ -699,10 +716,10 @@ export function MeAwakeApp() {
     sheet === "pet" ? (room?.couple.isRadiant ? "👑" : "🐥") : sheet ? SHEET_META[sheet].icon : "";
 
   return (
-    <div className="min-h-[100dvh] sm:flex sm:items-center sm:justify-center sm:py-6">
+    <div className="min-h-[100dvh] sm:flex sm:items-center sm:justify-center sm:py-6 lg:py-3">
       <PixelStyles />
       <div
-        className={`relative mx-auto flex h-[100dvh] w-full flex-col overflow-hidden bg-[#EEF6EB] text-ink transition-[max-width] duration-200 sm:h-[min(860px,calc(100dvh-3rem))] sm:rounded-[22px] sm:border-2 sm:border-ink sm:shadow-[0_5px_0_var(--color-ink)] ${
+        className={`relative mx-auto flex h-[100dvh] w-full flex-col overflow-hidden bg-[#EEF6EB] text-ink transition-[max-width] duration-200 sm:h-[min(860px,calc(100dvh-3rem))] lg:h-[min(900px,calc(100dvh-1.5rem))] sm:rounded-[22px] sm:border-2 sm:border-ink sm:shadow-[0_5px_0_var(--color-ink)] ${
           sideBySide ? "max-w-[880px]" : "max-w-[430px]"
         }`}
       >
@@ -717,7 +734,7 @@ export function MeAwakeApp() {
               className="mw-scroll-none relative h-full w-full overflow-y-auto overscroll-contain bg-[#EEF6EB]"
             >
               <div
-                className={`flex min-h-full w-full flex-col ${room.pendingInvite ? "pt-[48px]" : ""} ${showWarmEggCard ? "pb-[132px]" : ""}`}
+                className={`flex min-h-full w-full flex-col ${room.pendingInvite ? "pt-[48px]" : ""} ${showWarmEggCard ? "pb-[132px]" : "pb-4"}`}
               >
                 <div className="my-auto w-full shrink-0">
                   <IsometricRoomStage

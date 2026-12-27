@@ -13,6 +13,9 @@ import { ConfettiBurst, ErrorNote, FieldLabel, PixelButton, inputClass } from ".
 import { playEat, playFeastFanfare, playLevelUp, playTap } from "./sound-fx";
 import { petSpritePath } from "./sprite-layout";
 
+const FEAST_BASE_EXP = 35;
+const FEAST_BASE_STARS = 15;
+
 export function treatSpritePath(treatType: TreatType): string {
   switch (treatType) {
     case "warm_treat":
@@ -374,7 +377,7 @@ export function PantryFeastSheet({
                 </div>
                 {previewRecipe ? (
                   <p className="rounded-[8px] border border-ink/30 bg-butter/60 px-2.5 py-1 text-[10.5px] font-bold text-ink">
-                    Recipe preview: <span className="font-extrabold">{previewRecipe.name}</span> (+35 EXP, +15★)
+                    Recipe preview: <span className="font-extrabold">{previewRecipe.name}</span> (+{FEAST_BASE_EXP + previewRecipe.expBonus} EXP, +{FEAST_BASE_STARS + previewRecipe.starsBonus}★)
                   </p>
                 ) : null}
                 {selectedFeastTreat ? (

@@ -27,6 +27,8 @@ import {
   stepDuckMovement,
   visualDistance,
 } from "@/components/duck-ai";
+import { buildTreatMoveIntent } from "@/components/IsometricRoomStage";
+import { shouldAcceptPolledState } from "@/components/MeAwakeApp";
 import {
   PAIR_SCENE_MAX_MS,
   PAIR_SCENE_MIN_MS,
@@ -367,5 +369,61 @@ describe("species profiles, separation, pair scenes & treat drag", () => {
       "living",
     );
     expect(arrived.reached).toBe(true);
+  });
+
+  it("preserves treatId, treatPos, and eating arrival on cross-floor treat toss", () => {
+    const rightIntent = buildTreatMoveIntent({ x: 61.5, y: 36.8 }, "treat-123");
+    expect(rightIntent).toEqual({
+      kind: "walk",
+      point: { x: 61.5, y: 36.0 },
+      arriveActivity: "eating",
+      arriveFacing: "right",
+      treatPos: { x: 61.5, y: 36.0 },
+      treatId: "treat-123",
+    });
+
+    const leftIntent = buildTreatMoveIntent({ x: 39.0, y: 60.8 }, "treat-456");
+    expect(leftIntent.arriveFacing).toBe("left");
+    expect(leftIntent.treatPos).toEqual({ x: 39.0, y: 60.0 });
+    expect(leftIntent.treatId).toBe("treat-456");
+    expect(leftIntent.arriveActivity).toBe("eating");
+  });
+
+  it("rejects stale-revision and superseded in-flight polls", () => {
+    expect(
+      shouldAcceptPolledState({
+        versionAtStart: 3,
+        currentVersion: 4,
+        prevRevision: 10,
+        nextRevision: 11,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAcceptPolledState({
+        versionAtStart: 5,
+        currentVersion: 5,
+        prevRevision: 12,
+        nextRevision: 11,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAcceptPolledState({
+        versionAtStart: 5,
+        currentVersion: 5,
+        prevRevision: 12,
+        nextRevision: 12,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldAcceptPolledState({
+        versionAtStart: 5,
+        currentVersion: 5,
+        prevRevision: 12,
+        nextRevision: 13,
+      }),
+    ).toBe(true);
   });
 });
