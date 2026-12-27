@@ -1,8 +1,8 @@
 /** Pure room rules shared by the room-state service and its tests. No database access. */
 
-import type { PartnerSlug } from "@/db/schema";
+import type { PartnerSlug, StoredActivityType, StoredPetStage } from "@/db/schema";
 import type { ActionFeedback, PromptDTO } from "@/lib/api-types";
-import type { CountdownState } from "@/lib/game/countdown";
+import type { ChapterState } from "@/lib/game/countdown";
 import {
   RADIANT_FLAIR_LEVEL,
   type ActivityType,
@@ -12,10 +12,10 @@ import { visiblePromptAnswers, type PromptAnswers } from "@/lib/game/prompts";
 import { ROOMS, effectivePlacement, findRoomSlot, itemSlotKind, type RoomId } from "@/lib/room-slots";
 import { badRequest } from "./errors";
 
-/** Activities that fill a partner's half of the bowl. Tap-to-pet is affection, not food. */
+/** Activities that fill a partner's half of the bowl. Tap-to-pet and bonus treats/gifts are not core feeds. */
 export const FEEDING_ACTIVITY_TYPES = ["checkin", "photo", "prompt", "moment"] as const satisfies readonly ActivityType[];
 
-export function isFeedingActivity(type: ActivityType): boolean {
+export function isFeedingActivity(type: StoredActivityType): boolean {
   return (FEEDING_ACTIVITY_TYPES as readonly string[]).includes(type);
 }
 
@@ -23,7 +23,7 @@ export function otherSlug(slug: PartnerSlug): PartnerSlug {
   return slug === "you" ? "partner" : "you";
 }
 
-/** Slots where only one item may be equipped at a time. Shelf souvenirs stack. */
+/** Slots where only one item may be equipped per pet at a time. Shelf souvenirs stack. */
 export const EXCLUSIVE_SLOTS: readonly string[] = ["head", "neck"];
 
 export function isExclusiveSlot(slot: string | null): boolean {
@@ -145,26 +145,31 @@ export function progressMilestoneKeys(input: {
 const SOUVENIR_MILESTONES: Readonly<Record<string, string>> = {
   souvenir_bagel: "day_30_souvenir",
   souvenir_maple_leaf: "day_60_souvenir",
+  souvenir_golden_duck: "halfway",
   souvenir_metro_ticket: "day_120_souvenir",
   souvenir_mini_poutine: "day_150_souvenir",
 };
 
-/** Milestone keys reached by the trip countdown alone. */
+/** Milestone keys reached by the chapter timeline alone. */
 export function countdownMilestoneKeys(
-  countdown: Pick<CountdownState, "souvenirsUnlocked" | "halfwayReached" | "phase">,
+  countdown: Pick<ChapterState, "souvenirsUnlocked" | "halfwayReached" | "phase">,
 ): string[] {
   const keys: string[] = [];
   for (const itemKey of countdown.souvenirsUnlocked) {
     const key = SOUVENIR_MILESTONES[itemKey];
     if (key) keys.push(key);
   }
-  if (countdown.halfwayReached) keys.push("halfway");
+  if (countdown.halfwayReached && !keys.includes("halfway")) keys.push("halfway");
   if (countdown.phase === "reunion") keys.push("reunion");
   return keys;
 }
 
-export function isUnseenEvolution(stage: PetStage, stageSeenBy: readonly string[], viewer: PartnerSlug): boolean {
-  return stage !== "egg" && !stageSeenBy.includes(viewer);
+export function isUnseenEvolution(
+  stage: StoredPetStage,
+  stageSeenBy: readonly string[],
+  viewer: PartnerSlug,
+): boolean {
+  return stage !== "egg" && stage !== "baby" && !stageSeenBy.includes(viewer);
 }
 
 export interface NoteCandidate {
@@ -196,7 +201,7 @@ export function pickLatestPartnerNote<T extends NoteCandidate>(
   return fromPartner ?? withNotes[0] ?? null;
 }
 
-/** Prompt view for one partner, keeping the other answer hidden until the viewer answers. */
+/** Prompt view for one partner, keeping the other answer hidden until the viewer answers or the cycle ends. */
 export function toPromptDTO(
   entry: { id: string; cycleDate: string; promptText: string; answers: PromptAnswers },
   viewer: PartnerSlug,
@@ -235,7 +240,7 @@ export function activityMessage(input: {
   completedQuests: readonly string[];
 }): string {
   const parts: string[] = [];
-  if (input.type === "pet") parts.push("Quack! The duck loved that.");
+  if (input.type === "pet") parts.push("Quack! Your companion loved that.");
   else if (input.type === "photo") parts.push("Photo saved to your memories.");
   else if (input.type === "moment") parts.push("Shared moment logged. Feast time!");
   else if (input.type === "prompt") parts.push("Answer saved.");
@@ -252,7 +257,7 @@ export function activityMessage(input: {
   return parts.join(" ");
 }
 
-export function stageLabel(stage: PetStage): string {
+export function stageLabel(stage: StoredPetStage): string {
   switch (stage) {
     case "egg":
       return "Egg";
@@ -264,6 +269,10 @@ export function stageLabel(stage: PetStage): string {
       return "Teen Duck";
     case "adult":
       return "Adult Duck";
+    case "baby":
+      return "Baby Companion";
+    case "grown":
+      return "Grown Companion";
   }
 }
 

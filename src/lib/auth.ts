@@ -1,10 +1,10 @@
 /**
- * Private two-partner auth: a scrypt-hashed passcode per partner and an
- * HMAC-SHA256 signed session cookie. No public sign-up exists.
+ * Multi-tenant house auth: a scrypt-hashed passcode per house member and an
+ * HMAC-SHA256 signed session cookie scoped to `{ sub, houseId, slug }`.
  */
 
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import type { Partner, PartnerSlug } from "@/db/schema";
+import type { HouseMember, PartnerSlug } from "@/db/schema";
 
 export const SESSION_COOKIE_NAME = "meawake_session";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 90; // 90 days
@@ -16,8 +16,10 @@ const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 } as const;
 const PARTNER_SLUGS: readonly PartnerSlug[] = ["you", "partner"];
 
 export interface SessionPayload {
-  /** Partner id (uuid). */
+  /** House member id (uuid). */
   sub: string;
+  /** Owning house id (uuid). */
+  houseId: string;
   slug: PartnerSlug;
   /** Issued-at, seconds since epoch. */
   iat: number;
@@ -56,14 +58,15 @@ export function isPartnerSlug(value: unknown): value is PartnerSlug {
 }
 
 export function createSessionToken(
-  partner: { id: string; slug: PartnerSlug },
+  member: { id: string; houseId: string; slug: PartnerSlug },
   options: TokenOptions & { maxAgeSeconds?: number } = {},
 ): string {
   const secret = getSessionSecret(options.secret);
   const iat = Math.floor((options.now ?? new Date()).getTime() / 1000);
   const payload: SessionPayload = {
-    sub: partner.id,
-    slug: partner.slug,
+    sub: member.id,
+    houseId: member.houseId,
+    slug: member.slug,
     iat,
     exp: iat + (options.maxAgeSeconds ?? SESSION_MAX_AGE_SECONDS),
   };
@@ -95,6 +98,8 @@ export function verifySessionToken(
   const p = payload as Record<string, unknown>;
   if (
     typeof p.sub !== "string" ||
+    typeof p.houseId !== "string" ||
+    p.houseId.length === 0 ||
     !isPartnerSlug(p.slug) ||
     typeof p.iat !== "number" ||
     typeof p.exp !== "number"
@@ -104,7 +109,7 @@ export function verifySessionToken(
 
   const nowSeconds = Math.floor((options.now ?? new Date()).getTime() / 1000);
   if (p.exp <= nowSeconds) return null;
-  return { sub: p.sub, slug: p.slug, iat: p.iat, exp: p.exp };
+  return { sub: p.sub, houseId: p.houseId, slug: p.slug, iat: p.iat, exp: p.exp };
 }
 
 /** `scrypt$<salt>$<hash>`, both base64url. */
@@ -143,29 +148,43 @@ export function sessionCookieOptions(maxAgeSeconds = SESSION_MAX_AGE_SECONDS) {
 }
 
 /**
- * Checks a partner's passcode against the database.
- * Returns the partner on success, null otherwise.
+ * Checks a house member's passcode against the database.
+ * When `houseId` is omitted and exactly one house exists, authenticates against it.
  */
 export async function authenticatePartner(
   slug: string,
   passcode: string,
-): Promise<Partner | null> {
+  houseId?: string,
+): Promise<HouseMember | null> {
   if (!isPartnerSlug(slug)) return null;
-  const [{ getDb }, { partners }, { eq }] = await Promise.all([
+  const [{ getDb }, { houseMembers, houses }, { and, eq }] = await Promise.all([
     import("@/db"),
     import("@/db/schema"),
     import("drizzle-orm"),
   ]);
-  const [partner] = await getDb().select().from(partners).where(eq(partners.slug, slug)).limit(1);
-  if (!partner || !verifyPasscode(passcode, partner.passcodeHash)) return null;
-  return partner;
+  const db = getDb();
+
+  let targetHouseId = houseId;
+  if (!targetHouseId) {
+    const existingHouses = await db.select({ id: houses.id }).from(houses).limit(2);
+    if (existingHouses.length !== 1 || !existingHouses[0]) return null;
+    targetHouseId = existingHouses[0].id;
+  }
+
+  const [member] = await db
+    .select()
+    .from(houseMembers)
+    .where(and(eq(houseMembers.houseId, targetHouseId), eq(houseMembers.slug, slug)))
+    .limit(1);
+  if (!member || !verifyPasscode(passcode, member.passcodeHash)) return null;
+  return member;
 }
 
 /** Sets the session cookie. Call from a Server Action or Route Handler. */
-export async function startSession(partner: { id: string; slug: PartnerSlug }): Promise<void> {
+export async function startSession(member: { id: string; houseId: string; slug: PartnerSlug }): Promise<void> {
   const { cookies } = await import("next/headers");
   const store = await cookies();
-  store.set(SESSION_COOKIE_NAME, createSessionToken(partner), sessionCookieOptions());
+  store.set(SESSION_COOKIE_NAME, createSessionToken(member), sessionCookieOptions());
 }
 
 export async function endSession(): Promise<void> {
@@ -174,22 +193,28 @@ export async function endSession(): Promise<void> {
   store.delete(SESSION_COOKIE_NAME);
 }
 
-/** The signed-in partner for the current request, or null. */
-export async function getCurrentPartner(): Promise<Partner | null> {
+/** The signed-in house member for the current request, or null. */
+export async function getCurrentPartner(): Promise<HouseMember | null> {
   const { cookies } = await import("next/headers");
   const store = await cookies();
   const session = verifySessionToken(store.get(SESSION_COOKIE_NAME)?.value);
   if (!session) return null;
 
-  const [{ getDb }, { partners }, { eq }] = await Promise.all([
+  const [{ getDb }, { houseMembers }, { and, eq }] = await Promise.all([
     import("@/db"),
     import("@/db/schema"),
     import("drizzle-orm"),
   ]);
-  const [partner] = await getDb()
+  const [member] = await getDb()
     .select()
-    .from(partners)
-    .where(eq(partners.id, session.sub))
+    .from(houseMembers)
+    .where(
+      and(
+        eq(houseMembers.id, session.sub),
+        eq(houseMembers.houseId, session.houseId),
+        eq(houseMembers.slug, session.slug),
+      ),
+    )
     .limit(1);
-  return partner && partner.slug === session.slug ? partner : null;
+  return member ?? null;
 }

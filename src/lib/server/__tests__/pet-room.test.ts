@@ -17,10 +17,12 @@ function expect400(fn: () => unknown) {
 }
 
 describe("parseMovePetInput", () => {
-  it("accepts each room id", () => {
-    expect(parseMovePetInput({ room: "living" })).toEqual({ room: "living" });
-    expect(parseMovePetInput({ room: "loft" })).toEqual({ room: "loft" });
-    expect(parseMovePetInput({ room: "garden", extra: 1 })).toEqual({ room: "garden" });
+  it("accepts all 6 room ids and an optional petId", () => {
+    const petId = "7f2b1c8e-1111-4a4a-9c9c-000000000001";
+    for (const room of ["living", "loft", "garden", "courtyard", "kitchen", "observatory"] as const) {
+      expect(parseMovePetInput({ room })).toEqual({ room });
+    }
+    expect(parseMovePetInput({ petId, room: "observatory" })).toEqual({ petId, room: "observatory" });
   });
 
   it("rejects unknown, missing, and non-string rooms with 400", () => {
@@ -28,27 +30,30 @@ describe("parseMovePetInput", () => {
     expect400(() => parseMovePetInput({ room: "Living" }));
     expect400(() => parseMovePetInput({}));
     expect400(() => parseMovePetInput({ room: 2 }));
+    expect(() => parseMovePetInput({ room: "loft", petId: "not-a-uuid" })).toThrow(ApiError);
     expect(() => parseMovePetInput(null)).toThrow(ApiError);
     expect(() => parseMovePetInput(["loft"])).toThrow(ApiError);
   });
 });
 
 describe("pet room rules", () => {
-  it("keeps the egg in 1F Living and reads a hatched duck's stored room", () => {
-    expect(currentPetRoom({ petStage: "egg", petRoom: "garden" })).toBe("living");
-    expect(currentPetRoom({ petStage: "duckling", petRoom: "loft" })).toBe("loft");
-    expect(currentPetRoom({ petStage: "adult", petRoom: "garden" })).toBe("garden");
-    expect(currentPetRoom({ petStage: "teen", petRoom: "attic" as RoomId })).toBe("living");
+  it("keeps the egg in 1F Living and reads a hatched pet's stored room across all 6 rooms", () => {
+    expect(currentPetRoom({ stage: "egg", room: "garden" })).toBe("living");
+    expect(currentPetRoom({ stage: "duckling", room: "loft" })).toBe("loft");
+    expect(currentPetRoom({ stage: "adult", room: "observatory" })).toBe("observatory");
+    expect(currentPetRoom({ stage: "grown", room: "courtyard" })).toBe("courtyard");
+    expect(currentPetRoom({ stage: "teen", room: "attic" as RoomId })).toBe("living");
   });
 
   it("brings a hatched duck down to 1F Living for feeding activities only", () => {
     for (const type of ["checkin", "photo", "prompt", "moment"] as const) {
-      expect(petRoomAfterActivity({ petStage: "young", petRoom: "garden" }, type)).toBe("living");
-      expect(petRoomAfterActivity({ petStage: "young", petRoom: "loft" }, type)).toBe("living");
+      expect(petRoomAfterActivity({ stage: "young", room: "garden" }, type)).toBe("living");
+      expect(petRoomAfterActivity({ stage: "young", room: "kitchen" }, type)).toBe("living");
+      expect(petRoomAfterActivity({ stage: "young", room: "observatory" }, type)).toBe("living");
     }
-    expect(petRoomAfterActivity({ petStage: "young", petRoom: "garden" }, "pet")).toBeNull();
-    expect(petRoomAfterActivity({ petStage: "young", petRoom: "living" }, "checkin")).toBeNull();
-    expect(petRoomAfterActivity({ petStage: "egg", petRoom: "loft" }, "checkin")).toBeNull();
+    expect(petRoomAfterActivity({ stage: "young", room: "garden" }, "pet")).toBeNull();
+    expect(petRoomAfterActivity({ stage: "young", room: "living" }, "checkin")).toBeNull();
+    expect(petRoomAfterActivity({ stage: "egg", room: "loft" }, "checkin")).toBeNull();
   });
 
   it("has a friendly egg message", () => {
