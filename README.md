@@ -45,6 +45,8 @@ The duck walks across floors, climbs the wooden staircases between levels, and s
    node -e 'console.log(require("crypto").randomBytes(48).toString("base64url"))'
    ```
 
+   Leave `TRUST_PROXY=0` when running directly or in local dev so untrusted clients cannot spoof `X-Forwarded-For` or `X-Real-IP` to bypass IP rate limits. Set `TRUST_PROXY=1` only when deploying behind a reverse proxy (such as Caddy, Nginx, Traefik, or Cloudflare Tunnel) that overwrites those headers.
+
 3. Prepare PostgreSQL and push the schema. If you use a local `pg_db` Docker container, `db:setup` creates the `meawake` role and database for you:
 
    ```bash

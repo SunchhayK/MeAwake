@@ -322,21 +322,41 @@ async function seedDemo(): Promise<void> {
       createdAt: new Date(now.getTime() - 5 * 3_600_000),
     });
 
-    // Past prompt pairs (5 days) + today ready to answer
-    const pastAnswers: Array<[string, string]> = [
-      ["Fresh sesame bagels straight out of the oven.", "Iced coconut coffee from the corner stall."],
-      ["Watching rain hit the loft window with Miso.", "Stargazing from the observatory rug."],
-      ["A quiet Sunday making dumplings from scratch.", "Walking along the river right before sunset."],
-      ["Your sleepy laugh on late-night calls.", "The tiny scarf you picked for Mochi."],
-      ["Building our picnic blanket corner together.", "Sharing our first full bowl across 12 hours!"],
+    // Past prompt pairs (5 days) with matching cozy prompts + today ready to answer
+    const pastPrompts: Array<{ promptText: string; you: string; partner: string }> = [
+      {
+        promptText: "What breakfast or morning drink would make today immediately better?",
+        you: "Fresh sesame bagels straight out of the oven.",
+        partner: "Iced coconut coffee from the corner stall.",
+      },
+      {
+        promptText: "What was the coziest moment of your day?",
+        you: "Watching rain hit the loft window with Miso.",
+        partner: "Stargazing from the observatory rug.",
+      },
+      {
+        promptText: "If we had a free afternoon together, how would you spend it?",
+        you: "A quiet Sunday making dumplings from scratch.",
+        partner: "Walking along the river right before sunset.",
+      },
+      {
+        promptText: "What's a small thing that always makes you smile?",
+        you: "Your sleepy laugh on late-night calls.",
+        partner: "The tiny scarf you picked for Mochi.",
+      },
+      {
+        promptText: "What's a cozy memory of us you replayed recently?",
+        you: "Building our picnic blanket corner together.",
+        partner: "Sharing our first full bowl across 12 hours!",
+      },
     ];
     await tx.insert(promptEntries).values([
-      ...pastAnswers.map(([youAns, partnerAns], idx) => {
+      ...pastPrompts.map(({ promptText, you: youAns, partner: partnerAns }, idx) => {
         const d = addDays(youCycle, -(idx + 1));
         return {
           houseId: house.id,
           cycleDate: d,
-          promptText: promptForCycle(d, "couple"),
+          promptText,
           answers: {
             you: { text: youAns, answeredAt: new Date(now.getTime() - (idx + 1) * MS_PER_DAY).toISOString() },
             partner: { text: partnerAns, answeredAt: new Date(now.getTime() - (idx + 1) * MS_PER_DAY + 3_600_000).toISOString() },

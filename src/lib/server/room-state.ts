@@ -36,6 +36,7 @@ import {
   type PartnerSlug,
   type PantryTreat,
   type PetRow,
+  type PromptEntriesAnswers,
   type Quest,
   type StoredPushSubscription,
 } from "@/db/schema";
@@ -223,6 +224,17 @@ async function loadHouseMembers(exec: Executor, houseId: string): Promise<HouseM
   const partner = rows.find((p) => p.slug === "partner") ?? null;
   if (!you) throw new ApiError(409, NOT_SET_UP_MESSAGE);
   return { you, partner };
+}
+
+/** Creator's IANA timezone, used as the house's canonical timezone for plain YYYY-MM-DD chapter dates. */
+export async function getHouseTimezone(houseId: string, exec: Executor = getDb()): Promise<string> {
+  const [creator] = await exec
+    .select({ timezone: houseMembers.timezone })
+    .from(houseMembers)
+    .where(and(eq(houseMembers.houseId, houseId), eq(houseMembers.slug, "you")))
+    .limit(1);
+  if (!creator) throw new ApiError(409, NOT_SET_UP_MESSAGE);
+  return creator.timezone;
 }
 
 function findMember(pair: HouseMemberPair, memberId: string): HouseMember {
@@ -699,6 +711,7 @@ export async function catMemoryFlashback(
         localCycleDate: activities.localCycleDate,
         note: activities.note,
         photoKey: activities.photoKey,
+        authorName: activities.authorName,
         createdAt: activities.createdAt,
         partnerName: houseMembers.name,
       })
@@ -726,7 +739,7 @@ export async function catMemoryFlashback(
       title: photo.note ? photo.note.slice(0, 60) : `Snapshot from ${formatShortCycleDate(photo.localCycleDate)}`,
       note: photo.note,
       photoKey: photo.photoKey,
-      partnerName: photo.partnerName,
+      partnerName: photo.authorName ?? photo.partnerName,
     });
   }
   for (const prompt of promptRows) {
@@ -885,6 +898,7 @@ export async function buildRoomState(
       .select({
         partnerSlug: houseMembers.slug,
         partnerName: houseMembers.name,
+        authorName: activities.authorName,
         note: activities.note,
         mood: activities.mood,
         createdAt: activities.createdAt,
@@ -992,7 +1006,17 @@ export async function buildRoomState(
   });
 
   const promptRow = promptRows[0];
-  const note = pickLatestPartnerNote(noteRows, current.slug, now);
+  const note = pickLatestPartnerNote(
+    noteRows.map((row) => ({
+      partnerSlug: row.authorName ? ("partner" as const) : row.partnerSlug,
+      partnerName: row.authorName ?? row.partnerName,
+      note: row.note,
+      mood: row.mood,
+      createdAt: row.createdAt,
+    })),
+    current.slug,
+    now,
+  );
   const summaries = {
     you: toPartnerSummary(pair.you, evaluation.youFed),
     partner: pair.partner
@@ -1090,8 +1114,8 @@ export async function buildRoomState(
     recentActivities: recentRows.map(
       ({ activity, partnerSlug, partnerName }): ActivityDTO => ({
         id: activity.id,
-        partnerSlug,
-        partnerName,
+        partnerSlug: activity.authorName ? "partner" : partnerSlug,
+        partnerName: activity.authorName ?? partnerName,
         localCycleDate: activity.localCycleDate,
         type: activity.type,
         mood: activity.mood,
@@ -1156,7 +1180,11 @@ export async function getMemories(
       .where(
         and(
           eq(promptEntries.houseId, house.id),
-          or(eq(promptEntries.cycleDate, viewerCycle), sql`${promptEntries.answers} <> '{}'::jsonb`),
+          or(
+            eq(promptEntries.cycleDate, viewerCycle),
+            sql`jsonb_typeof(${promptEntries.answers}->'you') = 'object'`,
+            sql`jsonb_typeof(${promptEntries.answers}->'partner') = 'object'`,
+          ),
         ),
       )
       .orderBy(desc(promptEntries.cycleDate))
@@ -1186,7 +1214,7 @@ export async function getMemories(
     .filter((item): item is MilestoneDTO => item !== null);
 
   const prompts: PromptDTO[] = promptRows
-    .filter((entry) => Object.keys(entry.answers ?? {}).length > 0 || entry.cycleDate === viewerCycle)
+    .filter((entry) => Boolean(entry.answers?.you || entry.answers?.partner) || entry.cycleDate === viewerCycle)
     .map((entry) => toPromptDTO(entry, member.slug, entry.cycleDate < viewerCycle));
 
   return {
@@ -1194,8 +1222,8 @@ export async function getMemories(
     activities: page.map(
       ({ activity, partnerSlug, partnerName }): ActivityDTO => ({
         id: activity.id,
-        partnerSlug,
-        partnerName,
+        partnerSlug: activity.authorName ? "partner" : partnerSlug,
+        partnerName: activity.authorName ?? partnerName,
         localCycleDate: activity.localCycleDate,
         type: activity.type,
         mood: activity.mood,
@@ -2830,8 +2858,26 @@ export async function updateSettings(
 
     const nextChapterType = input.chapterType ?? house.chapterType;
     const isEvergreen = nextChapterType === "open_ended" || nextChapterType === "living_together";
-    const nextStart = input.tripStartDate ?? house.chapterStartDate;
-    const nextEnd = input.returnDate === undefined ? house.chapterEndDate : input.returnDate;
+    const creatorTzChanged =
+      member.slug === "you" && input.timezone !== undefined && input.timezone !== member.timezone;
+    const nextStart =
+      input.tripStartDate !== undefined
+        ? input.tripStartDate
+        : creatorTzChanged
+          ? zonedTimeToUtc(
+              formatDayInTimeZone(house.chapterStartDate, member.timezone),
+              input.timezone!,
+            )
+          : house.chapterStartDate;
+    const nextEnd =
+      input.returnDate !== undefined
+        ? input.returnDate
+        : creatorTzChanged && house.chapterEndDate
+          ? zonedTimeToUtc(
+              formatDayInTimeZone(house.chapterEndDate, member.timezone),
+              input.timezone!,
+            )
+          : house.chapterEndDate;
 
     if (!isEvergreen && !nextEnd) {
       throw badRequest("Return date is required for countdown and next_trip chapters.");
@@ -2855,8 +2901,12 @@ export async function updateSettings(
     if (input.relationshipType !== undefined) houseChanges.relationshipType = input.relationshipType;
     if (input.chapterType !== undefined) houseChanges.chapterType = input.chapterType;
     if (input.chapterTitle !== undefined) houseChanges.chapterTitle = input.chapterTitle;
-    if (input.tripStartDate !== undefined) houseChanges.chapterStartDate = input.tripStartDate;
-    if (input.returnDate !== undefined) houseChanges.chapterEndDate = input.returnDate;
+    if (input.tripStartDate !== undefined || creatorTzChanged) {
+      houseChanges.chapterStartDate = nextStart;
+    }
+    if (input.returnDate !== undefined || (creatorTzChanged && house.chapterEndDate !== null)) {
+      houseChanges.chapterEndDate = nextEnd;
+    }
     if (input.vinylSong !== undefined) {
       houseChanges.vinylSong = input.vinylSong
         ? { ...input.vinylSong, setBySlug: member.slug, setAt: now.toISOString() }
@@ -2926,12 +2976,74 @@ export async function deleteHouseAccount(
         throw badRequest("You're the last member in this homestead. Choose Delete House instead.");
       }
 
-      // Reassign activity rows to the remaining creator before deleting the leaving
-      // member so ON DELETE CASCADE on activities.partner_id preserves shared photos/history.
+      // Stamp the departing member's name before reassigning partnerId to the
+      // remaining creator so ON DELETE CASCADE preserves history without
+      // relabeling old check-ins or photos as the creator's own.
       await tx
         .update(activities)
-        .set({ partnerId: other.id })
+        .set({
+          authorName: sql`coalesce(${activities.authorName}, ${me.name})`,
+          partnerId: other.id,
+        })
         .where(and(eq(activities.houseId, house.id), eq(activities.partnerId, me.id)));
+
+      // Archive and remove the departing partner's prompt answers so a newly
+      // joined housemate never inherits them as their own.
+      const promptRows = await tx
+        .select()
+        .from(promptEntries)
+        .where(
+          and(
+            eq(promptEntries.houseId, house.id),
+            sql`jsonb_typeof(${promptEntries.answers}->'partner') = 'object'`,
+          ),
+        )
+        .for("update");
+      for (const row of promptRows) {
+        const partnerAnswer = row.answers?.partner;
+        if (!partnerAnswer) continue;
+        const nextAnswers: PromptEntriesAnswers = {};
+        if (row.answers.you) nextAnswers.you = row.answers.you;
+        nextAnswers.formerAnswers = [
+          ...(row.answers.formerAnswers ?? []),
+          {
+            authorName: me.name,
+            text: partnerAnswer.text,
+            answeredAt: partnerAnswer.answeredAt,
+          },
+        ];
+        await tx
+          .update(promptEntries)
+          .set({ answers: nextAnswers })
+          .where(eq(promptEntries.id, row.id));
+      }
+
+      // Remove unfound hidden gifts (both sent by and waiting for the departing
+      // housemate) so a future member never opens private surprises.
+      const deletedGifts = await tx
+        .delete(hiddenGifts)
+        .where(and(eq(hiddenGifts.houseId, house.id), isNull(hiddenGifts.foundAt)))
+        .returning({ photoKey: hiddenGifts.photoKey });
+      const prefix = `${UPLOADS_PUBLIC_PREFIX}/`;
+      const giftFilenames = new Set<string>();
+      for (const gift of deletedGifts) {
+        if (gift.photoKey && gift.photoKey.startsWith(prefix)) {
+          const name = gift.photoKey.slice(prefix.length);
+          if (validatePhotoFilename(name)) giftFilenames.add(name);
+        }
+      }
+
+      // Clear personal save-for notes on unused treats earmarked for the departing partner.
+      await tx
+        .update(pantryTreats)
+        .set({ savedForSlug: null, note: null })
+        .where(
+          and(
+            eq(pantryTreats.houseId, house.id),
+            isNull(pantryTreats.usedAt),
+            eq(pantryTreats.savedForSlug, "partner"),
+          ),
+        );
 
       await tx.delete(houseMembers).where(eq(houseMembers.id, me.id));
       await tx
@@ -2946,7 +3058,7 @@ export async function deleteHouseAccount(
 
       return {
         result: { action: "leave" as const, leftHouseId: house.id },
-        filenames: [] as string[],
+        filenames: [...giftFilenames],
       };
     }
 

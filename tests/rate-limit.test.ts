@@ -120,7 +120,7 @@ describe("rate-limit helper", () => {
     expect(checkRateLimit("active:key", { windowMs: 10 * 60 * 1000, now: start + 7 * 60 * 1000 }).remaining).toBe(7);
   });
 
-  it("ignores x-forwarded-for unless TRUST_PROXY=1 and falls back safely", () => {
+  it("ignores both x-forwarded-for and x-real-ip unless TRUST_PROXY=1", () => {
     const prev = process.env.TRUST_PROXY;
     try {
       delete process.env.TRUST_PROXY;
@@ -128,15 +128,20 @@ describe("rate-limit helper", () => {
         clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.7" })),
       ).toBe("local");
       expect(
+        clientIpFromHeaders(new Headers({ "x-real-ip": "198.51.100.9" })),
+      ).toBe("local");
+      expect(
         clientIpFromHeaders(
           new Headers({ "x-forwarded-for": "203.0.113.7", "x-real-ip": "198.51.100.9" }),
         ),
-      ).toBe("198.51.100.9");
+      ).toBe("local");
       expect(clientIpFromHeaders(new Headers())).toBe("local");
 
       process.env.TRUST_PROXY = "0";
       expect(
-        clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.8" })),
+        clientIpFromHeaders(
+          new Headers({ "x-forwarded-for": "203.0.113.8", "x-real-ip": "198.51.100.10" }),
+        ),
       ).toBe("local");
 
       process.env.TRUST_PROXY = "1";
@@ -152,6 +157,9 @@ describe("rate-limit helper", () => {
       expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "2001:db8::5" }))).toBe(
         "2001:db8::5",
       );
+      expect(
+        clientIpFromHeaders(new Headers({ "x-real-ip": "198.51.100.11" })),
+      ).toBe("198.51.100.11");
       expect(
         clientIpFromHeaders(
           new Headers({ "x-forwarded-for": "not an ip!", "x-real-ip": "198.51.100.9" }),

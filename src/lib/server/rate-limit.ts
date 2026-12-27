@@ -170,18 +170,20 @@ function sanitizeIpToken(raw: string): string | null {
 }
 
 /**
- * Extracts the client IP safely. Only trusts `x-forwarded-for` when
- * `process.env.TRUST_PROXY === "1"` so untrusted clients cannot rotate XFF
- * headers to bypass IP rate limits.
+ * Extracts the client IP safely. Only trusts `x-forwarded-for` and `x-real-ip`
+ * when `process.env.TRUST_PROXY === "1"` so untrusted clients cannot rotate
+ * proxy headers to bypass IP rate limits.
  */
 export function clientIpFromHeaders(headers: Headers): string {
-  if (process.env.TRUST_PROXY === "1") {
-    const forwarded = headers.get("x-forwarded-for");
-    if (forwarded) {
-      const firstHop = forwarded.split(",")[0] ?? "";
-      const parsed = sanitizeIpToken(firstHop);
-      if (parsed) return parsed;
-    }
+  if (process.env.TRUST_PROXY !== "1") {
+    return "local";
+  }
+
+  const forwarded = headers.get("x-forwarded-for");
+  if (forwarded) {
+    const firstHop = forwarded.split(",")[0] ?? "";
+    const parsed = sanitizeIpToken(firstHop);
+    if (parsed) return parsed;
   }
 
   const realIp = headers.get("x-real-ip");

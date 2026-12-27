@@ -207,8 +207,12 @@ export function toPromptDTO(
   viewer: PartnerSlug,
   cycleOver = false,
 ): PromptDTO {
-  const visible = visiblePromptAnswers(entry.answers ?? {}, viewer, cycleOver);
-  const theirsRaw = entry.answers?.[otherSlug(viewer)] ?? null;
+  const activeAnswers: PromptAnswers = {
+    ...(entry.answers?.you ? { you: entry.answers.you } : {}),
+    ...(entry.answers?.partner ? { partner: entry.answers.partner } : {}),
+  };
+  const visible = visiblePromptAnswers(activeAnswers, viewer, cycleOver);
+  const theirsRaw = activeAnswers[otherSlug(viewer)] ?? null;
   return {
     id: entry.id,
     cycleDate: entry.cycleDate,

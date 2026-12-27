@@ -89,6 +89,18 @@ export interface PromptAnswerRecord {
   answeredAt: string;
 }
 
+export interface FormerPromptAnswerRecord {
+  authorName: string;
+  text: string;
+  answeredAt: string;
+}
+
+export interface PromptEntriesAnswers {
+  you?: PromptAnswerRecord;
+  partner?: PromptAnswerRecord;
+  formerAnswers?: FormerPromptAnswerRecord[];
+}
+
 /** Secret-pick -> partner-names basket waiting in the homestead. */
 export interface PendingAdoptionRecord {
   thresholdIndex: number;
@@ -246,6 +258,8 @@ export const activities = pgTable(
     partnerId: uuid("partner_id")
       .notNull()
       .references(() => houseMembers.id, { onDelete: "cascade" }),
+    /** Preserves the original author's name if they leave the house. */
+    authorName: text("author_name"),
     localCycleDate: date("local_cycle_date", { mode: "string" }).notNull(),
     type: activityTypeEnum("type").notNull(),
     mood: text("mood"),
@@ -292,7 +306,7 @@ export const promptEntries = pgTable(
     cycleDate: date("cycle_date", { mode: "string" }).notNull(),
     promptText: text("prompt_text").notNull(),
     answers: jsonb("answers")
-      .$type<Partial<Record<PartnerSlug, PromptAnswerRecord>>>()
+      .$type<PromptEntriesAnswers>()
       .notNull()
       .default({}),
   },
