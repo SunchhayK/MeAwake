@@ -8,10 +8,26 @@ import type { AvatarKey } from "@/lib/api-types";
 export const CLIENT_AVATAR_ASSET_PATH = {
   beanie: "/assets/avatars/ruined.png",
   lily: "/assets/avatars/lily-blooming.png",
-} as const satisfies Record<AvatarKey, string>;
+  glasses: "/assets/avatars/glasses.png",
+  scarf: "/assets/avatars/scarf.png",
+  headphones: "/assets/avatars/headphones.png",
+  beret: "/assets/avatars/beret.png",
+  sprout: "/assets/avatars/sprout.png",
+  nightcap: "/assets/avatars/nightcap.png",
+} as const satisfies Record<string, string>;
 
-export const CLIENT_AVATAR_KEYS = Object.keys(CLIENT_AVATAR_ASSET_PATH) as AvatarKey[];
+export type ClientAvatarKey = keyof typeof CLIENT_AVATAR_ASSET_PATH;
 
-export function avatarSrc(key: AvatarKey): string {
-  return CLIENT_AVATAR_ASSET_PATH[key] ?? CLIENT_AVATAR_ASSET_PATH.beanie;
+// Compile-time check that every server AvatarKey has a client entry.
+type _EnsureAllAvatarKeys = AvatarKey extends ClientAvatarKey ? true : never;
+const _allAvatarKeysCovered: _EnsureAllAvatarKeys = true;
+void _allAvatarKeysCovered;
+
+export const CLIENT_AVATAR_KEYS = Object.keys(CLIENT_AVATAR_ASSET_PATH) as ClientAvatarKey[];
+
+export function avatarSrc(key: AvatarKey | ClientAvatarKey): string {
+  return (
+    CLIENT_AVATAR_ASSET_PATH[key as ClientAvatarKey] ??
+    CLIENT_AVATAR_ASSET_PATH.beanie
+  );
 }

@@ -5,6 +5,7 @@ import {
   STAGE_UNLOCK_LEVELS,
   type PetStage,
 } from "@/lib/game/progression";
+import type { RoomId } from "@/lib/room-slots";
 import { STAGE_FULL_NAME } from "./sprite-layout";
 
 const clockFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -164,9 +165,9 @@ function expandRect(r: BoxRect, pad: number): BoxRect {
   return { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
 }
 
-/** True when the duck stands at or approaches the 1F food bowl and care pips should fade out. */
+/** True when a pet stands at or approaches the 1F food bowl and care pips should fade out. */
 export function isDuckNearBowl(
-  room: "living" | "loft" | "garden",
+  room: RoomId,
   activity: string,
   pos: { x: number; y: number },
 ): boolean {

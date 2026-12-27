@@ -9,7 +9,7 @@
  * so the duck moves at a uniform visual pixel speed horizontally, vertically, and diagonally.
  */
 
-import type { RoomId } from "@/lib/room-slots";
+import { adjacentRoomAcrossWing, wingForRoom, type RoomId, type WingId } from "@/lib/room-slots";
 
 export const COTTAGE_WIDTH = 756;
 export const COTTAGE_HEIGHT = 1344;
@@ -43,7 +43,21 @@ export type PoiId =
   | "pond"
   | "frontDeck"
   | "gardenLeftWindow"
-  | "gardenRightWindow";
+  | "gardenRightWindow"
+  // East Wing: 1F Courtyard
+  | "picnic"
+  | "gate"
+  | "lawn"
+  | "porch"
+  // East Wing: 2F Kitchen
+  | "kitchenCenter"
+  | "hearth"
+  | "counter"
+  | "kitchenDoor"
+  // East Wing: 3F Observatory
+  | "starMat"
+  | "telescopeSpot"
+  | "railing";
 
 export interface RoomPoi extends Point {
   id: PoiId;
@@ -63,6 +77,8 @@ export interface ObstacleEllipse {
 export interface MotionWaypoint extends Point {
   /** True for staircase segments and mid-stair pass-throughs that must never be bypassed diagonally. */
   isClimbStep?: boolean;
+  /** Set on a cross-wing doorway threshold waypoint when transitioning to the opposite wing. */
+  portalToRoom?: RoomId;
 }
 
 /** Visual distance between two cottage-% points in width-percent units (uniform visual pixels). */
@@ -108,10 +124,40 @@ export const GARDEN_FLOOR_POLYGON: readonly Point[] = [
   { x: 50.0, y: 43.6 },
 ];
 
+/** Verified walkable floor polygon for East Wing 3F Observatory (% of 756x1344 house-annex.png). */
+export const OBSERVATORY_FLOOR_POLYGON: readonly Point[] = [
+  { x: 26.5, y: 34.2 },
+  { x: 42.5, y: 30.2 },
+  { x: 56.0, y: 31.5 },
+  { x: 72.5, y: 34.8 },
+  { x: 50.0, y: 38.5 },
+];
+
+/** Verified walkable floor polygon for East Wing 2F Kitchen (% of 756x1344 house-annex.png). */
+export const KITCHEN_FLOOR_POLYGON: readonly Point[] = [
+  { x: 32.0, y: 61.2 },
+  { x: 39.0, y: 56.8 },
+  { x: 54.5, y: 53.6 },
+  { x: 74.5, y: 60.0 },
+  { x: 50.0, y: 66.6 },
+];
+
+/** Verified walkable floor polygon for East Wing 1F Courtyard (% of 756x1344 house-annex.png). */
+export const COURTYARD_FLOOR_POLYGON: readonly Point[] = [
+  { x: 26.0, y: 84.2 },
+  { x: 39.5, y: 80.4 },
+  { x: 58.5, y: 80.5 },
+  { x: 74.0, y: 84.5 },
+  { x: 50.0, y: 91.5 },
+];
+
 export const ROOM_FLOORS: Record<RoomId, readonly Point[]> = {
   living: FLOOR_DIAMOND,
   loft: LOFT_FLOOR_POLYGON,
   garden: GARDEN_FLOOR_POLYGON,
+  courtyard: COURTYARD_FLOOR_POLYGON,
+  kitchen: KITCHEN_FLOOR_POLYGON,
+  observatory: OBSERVATORY_FLOOR_POLYGON,
 };
 
 /** Exact staircase climb waypoints going UP (reverse to climb DOWN). */
@@ -133,19 +179,64 @@ export const STAIRS_2_TO_3: readonly Point[] = [
   { x: 35.45, y: 34.67 },
 ];
 
-/** Mid-floor landing used when chaining 1F <-> 3F across the 2F Loft. */
-export const LOFT_PASS_THROUGH: Point = { x: 49.74, y: 59.52 };
+/** Exact Annex staircase climb waypoints going UP (reverse to climb DOWN). */
+export const ANNEX_STAIRS_1_TO_2: readonly Point[] = [
+  { x: 34.0, y: 80.5 },
+  { x: 26.5, y: 74.0 },
+  { x: 25.5, y: 63.5 },
+  { x: 31.0, y: 60.8 },
+  { x: 36.5, y: 60.2 },
+];
 
-/** True while a climbing duck is tucked inside the hidden stairwell alcove between floor slabs. */
-export function isInStairAlcove(p: Point, isClimbing: boolean): boolean {
+export const ANNEX_STAIRS_2_TO_3: readonly Point[] = [
+  { x: 67.5, y: 59.2 },
+  { x: 74.5, y: 52.0 },
+  { x: 74.5, y: 41.5 },
+  { x: 69.5, y: 36.2 },
+  { x: 63.0, y: 34.8 },
+];
+
+export interface DoorwayPortal {
+  from: RoomId;
+  to: RoomId;
+  exit: Point;
+  entry: Point;
+}
+
+/** Verified horizontal doorway portals connecting the West Wing cottage and East Wing annex. */
+export const CROSS_WING_PORTALS: Readonly<Record<RoomId, DoorwayPortal>> = {
+  living: { from: "living", to: "courtyard", exit: { x: 69.5, y: 84.2 }, entry: { x: 34.8, y: 81.2 } },
+  courtyard: { from: "courtyard", to: "living", exit: { x: 34.8, y: 81.2 }, entry: { x: 69.5, y: 84.2 } },
+  loft: { from: "loft", to: "kitchen", exit: { x: 65.8, y: 59.2 }, entry: { x: 34.0, y: 57.5 } },
+  kitchen: { from: "kitchen", to: "loft", exit: { x: 34.0, y: 57.5 }, entry: { x: 65.8, y: 59.2 } },
+  garden: { from: "garden", to: "observatory", exit: { x: 70.5, y: 37.0 }, entry: { x: 29.5, y: 34.2 } },
+  observatory: { from: "observatory", to: "garden", exit: { x: 29.5, y: 34.2 }, entry: { x: 70.5, y: 37.0 } },
+};
+
+/** Mid-floor landing used when chaining 1F <-> 3F across the 2F Loft or 2F Kitchen. */
+export const LOFT_PASS_THROUGH: Point = { x: 49.74, y: 59.52 };
+export const KITCHEN_PASS_THROUGH: Point = { x: 52.0, y: 60.2 };
+
+/** True while a climbing pet is tucked inside a hidden stairwell alcove between floor slabs. */
+export function isInStairAlcove(p: Point, isClimbing: boolean, wing: WingId = "cottage"): boolean {
   if (!isClimbing) return false;
+  if (wing === "annex") {
+    const inLeftAlcove = p.x < 29.0 && p.y > 62.0 && p.y < 78.0;
+    const inRightAlcove = p.x > 71.0 && p.y > 38.0 && p.y < 56.0;
+    return inLeftAlcove || inRightAlcove;
+  }
   const inRightAlcove = p.x > 70.5 && p.y > 60.8 && p.y < 78.2;
   const inLeftAlcove = p.x < 27.5 && p.y > 37.8 && p.y < 57.4;
   return inRightAlcove || inLeftAlcove;
 }
 
-/** Floor band helper returning the closest architectural floor label for a cottage Y coordinate. */
-export function floorForY(y: number): RoomId {
+/** Floor band helper returning the closest architectural floor label for a wing Y coordinate. */
+export function floorForY(y: number, wing: WingId = "cottage"): RoomId {
+  if (wing === "annex") {
+    if (y < 46.0) return "observatory";
+    if (y < 70.0) return "kitchen";
+    return "courtyard";
+  }
   if (y < 46.0) return "garden";
   if (y < 70.0) return "loft";
   return "living";
@@ -433,6 +524,29 @@ export const GARDEN_POIS: Record<
   gardenRightWindow: { id: "gardenRightWindow", x: 68.5, y: 37.2, facing: "right", kind: "floor" },
 };
 
+/** Named points of interest inside East Wing 1F Courtyard (% of 756x1344 house-annex.png). */
+export const COURTYARD_POIS: Record<"picnic" | "gate" | "lawn" | "porch", RoomPoi> = {
+  picnic: { id: "picnic", x: 52.0, y: 86.2, facing: "left", kind: "floor" },
+  gate: { id: "gate", x: 34.8, y: 82.8, facing: "left", kind: "floor" },
+  lawn: { id: "lawn", x: 63.0, y: 84.8, facing: "right", kind: "floor" },
+  porch: { id: "porch", x: 38.0, y: 85.0, facing: "left", kind: "floor" },
+};
+
+/** Named points of interest inside East Wing 2F Kitchen (% of 756x1344 house-annex.png). */
+export const KITCHEN_POIS: Record<"kitchenCenter" | "hearth" | "counter" | "kitchenDoor", RoomPoi> = {
+  kitchenCenter: { id: "kitchenCenter", x: 52.0, y: 60.2, facing: "left", kind: "floor" },
+  hearth: { id: "hearth", x: 42.5, y: 58.2, facing: "left", kind: "floor" },
+  counter: { id: "counter", x: 62.5, y: 60.0, facing: "right", kind: "floor" },
+  kitchenDoor: { id: "kitchenDoor", x: 35.5, y: 59.8, facing: "left", kind: "floor" },
+};
+
+/** Named points of interest inside East Wing 3F Observatory (% of 756x1344 house-annex.png). */
+export const OBSERVATORY_POIS: Record<"starMat" | "telescopeSpot" | "railing", RoomPoi> = {
+  starMat: { id: "starMat", x: 49.5, y: 34.6, facing: "left", kind: "floor" },
+  telescopeSpot: { id: "telescopeSpot", x: 36.5, y: 34.0, facing: "left", kind: "floor" },
+  railing: { id: "railing", x: 61.5, y: 34.5, facing: "right", kind: "floor" },
+};
+
 /** Walkable spot directly in front of the 1F woven straw bed cushion. */
 export const BED_ENTRY: Point = { x: 50.0, y: 80.51 };
 
@@ -445,6 +559,9 @@ export const POND_CENTER: Point = { x: 55.03, y: 35.42 };
 export function roomHomePoint(room: RoomId): Point {
   if (room === "loft") return { ...LOFT_POIS.rug };
   if (room === "garden") return { ...GARDEN_POIS.deck };
+  if (room === "courtyard") return { ...COURTYARD_POIS.picnic };
+  if (room === "kitchen") return { ...KITCHEN_POIS.kitchenCenter };
+  if (room === "observatory") return { ...OBSERVATORY_POIS.starMat };
   return { ...POIS.rug };
 }
 
@@ -472,6 +589,27 @@ export const ROOM_ZOOMIES_LOOP: Record<RoomId, readonly Point[]> = {
     { x: 42.5, y: 38.6 },
     { x: 50.0, y: 41.8 },
     { x: 39.2, y: 37.8 },
+  ],
+  courtyard: [
+    { x: 40.0, y: 85.2 },
+    { x: 50.0, y: 82.2 },
+    { x: 62.0, y: 85.0 },
+    { x: 50.0, y: 89.0 },
+    { x: 52.0, y: 86.2 },
+  ],
+  kitchen: [
+    { x: 40.5, y: 60.6 },
+    { x: 51.0, y: 57.0 },
+    { x: 62.5, y: 60.2 },
+    { x: 51.0, y: 63.8 },
+    { x: 52.0, y: 60.2 },
+  ],
+  observatory: [
+    { x: 37.5, y: 34.2 },
+    { x: 48.5, y: 32.2 },
+    { x: 61.0, y: 34.6 },
+    { x: 49.5, y: 36.8 },
+    { x: 49.5, y: 34.6 },
   ],
 };
 
@@ -700,7 +838,7 @@ function buildFloorTransfer(
     extraObstacles: opts.extraObstaclesByRoom?.[toRoom],
   });
 
-  // Build ordered staircase segments for any floor pair.
+  // Build ordered staircase segments for any same-wing floor pair.
   const segments: (readonly Point[])[] = [];
   if (fromRoom === "living" && toRoom === "loft") {
     segments.push(STAIRS_1_TO_2);
@@ -714,11 +852,48 @@ function buildFloorTransfer(
     segments.push(STAIRS_1_TO_2, [LOFT_PASS_THROUGH], STAIRS_2_TO_3);
   } else if (fromRoom === "garden" && toRoom === "living") {
     segments.push([...STAIRS_2_TO_3].reverse(), [LOFT_PASS_THROUGH], [...STAIRS_1_TO_2].reverse());
+  } else if (fromRoom === "courtyard" && toRoom === "kitchen") {
+    segments.push(ANNEX_STAIRS_1_TO_2);
+  } else if (fromRoom === "kitchen" && toRoom === "courtyard") {
+    segments.push([...ANNEX_STAIRS_1_TO_2].reverse());
+  } else if (fromRoom === "kitchen" && toRoom === "observatory") {
+    segments.push(ANNEX_STAIRS_2_TO_3);
+  } else if (fromRoom === "observatory" && toRoom === "kitchen") {
+    segments.push([...ANNEX_STAIRS_2_TO_3].reverse());
+  } else if (fromRoom === "courtyard" && toRoom === "observatory") {
+    segments.push(ANNEX_STAIRS_1_TO_2, [KITCHEN_PASS_THROUGH], ANNEX_STAIRS_2_TO_3);
+  } else if (fromRoom === "observatory" && toRoom === "courtyard") {
+    segments.push([...ANNEX_STAIRS_2_TO_3].reverse(), [KITCHEN_PASS_THROUGH], [...ANNEX_STAIRS_1_TO_2].reverse());
+  }
+
+  // Cross-wing transfer fallback: walk to this room's horizontal doorway portal.
+  if (wingForRoom(fromRoom) !== wingForRoom(toRoom)) {
+    const portal = CROSS_WING_PORTALS[fromRoom];
+    pushRouted(queue, start, portal.exit, fromRoom, fromObs);
+    queue.push({ x: portal.exit.x, y: portal.exit.y, portalToRoom: portal.to });
+    return {
+      ...state,
+      queue,
+      speed: opts.speed ?? WALK_SPEED,
+      onArrive: opts.onArrive ?? "idle",
+      arriveFacing: opts.arriveFacing ?? null,
+      targetPoi: opts.targetPoi ?? null,
+      activity: "walking",
+      isZooming: false,
+      isClimbing: false,
+      climbingToRoom: null,
+      inBed: false,
+      inPond: false,
+    };
   }
 
   const firstStair = segments[0]?.[0];
   if (firstStair) {
     pushRouted(queue, start, firstStair, fromRoom, fromObs, true);
+    const last = queue[queue.length - 1];
+    if (!last || visualDistance(last, firstStair) > 0.05) {
+      queue.push(stairWaypoint(firstStair));
+    }
   }
 
   // Append stair climb waypoints (skipping duplicate head already pushed above).
@@ -805,8 +980,13 @@ export function replanDuringClimb(
   }
 
   // If the duck is currently standing cleanly inside a room floor (e.g. approaching stairs
-  // or crossing 2F LOFT_PASS_THROUGH), plan cleanly from that floor without diagonal shortcuts.
-  for (const room of ["garden", "loft", "living"] as const) {
+  // or crossing 2F LOFT_PASS_THROUGH / KITCHEN_PASS_THROUGH), plan cleanly from that floor.
+  const activeWing: WingId = state.climbingToRoom ? wingForRoom(state.climbingToRoom) : "cottage";
+  const candidateRooms: readonly RoomId[] =
+    activeWing === "annex"
+      ? (["observatory", "kitchen", "courtyard"] as const)
+      : (["garden", "loft", "living"] as const);
+  for (const room of candidateRooms) {
     if (isPointInRoomFloor(state.pos, room)) {
       return buildFloorTransfer(
         { ...state, isClimbing: false, climbingToRoom: null },
@@ -818,37 +998,79 @@ export function replanDuringClimb(
     }
   }
 
-  // Otherwise the duck is inside one of the two hidden staircases: follow exact stair waypoints.
-  const hit12 = findClosestStairSegment(state.pos, STAIRS_1_TO_2);
-  const hit23 = findClosestStairSegment(state.pos, STAIRS_2_TO_3);
+  // Otherwise follow exact stair waypoints on the active wing.
+  const wingTarget: RoomId =
+    wingForRoom(targetRoom) === activeWing ? targetRoom : adjacentRoomAcrossWing(targetRoom);
   const queue: MotionWaypoint[] = [];
-
-  if (hit12.dist <= hit23.dist) {
-    const idx = hit12.segIndex;
-    if (targetRoom === "living") {
-      for (let i = idx; i >= 0; i--) queue.push(stairWaypoint(STAIRS_1_TO_2[i]!));
+  if (activeWing === "annex") {
+    const hit12 = findClosestStairSegment(state.pos, ANNEX_STAIRS_1_TO_2);
+    const hit23 = findClosestStairSegment(state.pos, ANNEX_STAIRS_2_TO_3);
+    if (hit12.dist <= hit23.dist) {
+      const idx = hit12.segIndex;
+      if (wingTarget === "courtyard") {
+        for (let i = idx; i >= 0; i--) queue.push(stairWaypoint(ANNEX_STAIRS_1_TO_2[i]!));
+      } else {
+        for (let i = idx + 1; i < ANNEX_STAIRS_1_TO_2.length; i++) queue.push(stairWaypoint(ANNEX_STAIRS_1_TO_2[i]!));
+        if (wingTarget === "observatory") {
+          queue.push(stairWaypoint(KITCHEN_PASS_THROUGH));
+          for (const wp of ANNEX_STAIRS_2_TO_3) queue.push(stairWaypoint(wp));
+        }
+      }
     } else {
-      for (let i = idx + 1; i < STAIRS_1_TO_2.length; i++) queue.push(stairWaypoint(STAIRS_1_TO_2[i]!));
-      if (targetRoom === "garden") {
-        queue.push(stairWaypoint(LOFT_PASS_THROUGH));
-        for (const wp of STAIRS_2_TO_3) queue.push(stairWaypoint(wp));
+      const idx = hit23.segIndex;
+      if (wingTarget === "observatory") {
+        for (let i = idx + 1; i < ANNEX_STAIRS_2_TO_3.length; i++) queue.push(stairWaypoint(ANNEX_STAIRS_2_TO_3[i]!));
+      } else {
+        for (let i = idx; i >= 0; i--) queue.push(stairWaypoint(ANNEX_STAIRS_2_TO_3[i]!));
+        if (wingTarget === "courtyard") {
+          queue.push(stairWaypoint(KITCHEN_PASS_THROUGH));
+          for (let i = ANNEX_STAIRS_1_TO_2.length - 1; i >= 0; i--) queue.push(stairWaypoint(ANNEX_STAIRS_1_TO_2[i]!));
+        }
       }
     }
   } else {
-    const idx = hit23.segIndex;
-    if (targetRoom === "garden") {
-      for (let i = idx + 1; i < STAIRS_2_TO_3.length; i++) queue.push(stairWaypoint(STAIRS_2_TO_3[i]!));
+    const hit12 = findClosestStairSegment(state.pos, STAIRS_1_TO_2);
+    const hit23 = findClosestStairSegment(state.pos, STAIRS_2_TO_3);
+
+    if (hit12.dist <= hit23.dist) {
+      const idx = hit12.segIndex;
+      if (wingTarget === "living") {
+        for (let i = idx; i >= 0; i--) queue.push(stairWaypoint(STAIRS_1_TO_2[i]!));
+      } else {
+        for (let i = idx + 1; i < STAIRS_1_TO_2.length; i++) queue.push(stairWaypoint(STAIRS_1_TO_2[i]!));
+        if (wingTarget === "garden") {
+          queue.push(stairWaypoint(LOFT_PASS_THROUGH));
+          for (const wp of STAIRS_2_TO_3) queue.push(stairWaypoint(wp));
+        }
+      }
     } else {
-      for (let i = idx; i >= 0; i--) queue.push(stairWaypoint(STAIRS_2_TO_3[i]!));
-      if (targetRoom === "living") {
-        queue.push(stairWaypoint(LOFT_PASS_THROUGH));
-        for (let i = STAIRS_1_TO_2.length - 1; i >= 0; i--) queue.push(stairWaypoint(STAIRS_1_TO_2[i]!));
+      const idx = hit23.segIndex;
+      if (wingTarget === "garden") {
+        for (let i = idx + 1; i < STAIRS_2_TO_3.length; i++) queue.push(stairWaypoint(STAIRS_2_TO_3[i]!));
+      } else {
+        for (let i = idx; i >= 0; i--) queue.push(stairWaypoint(STAIRS_2_TO_3[i]!));
+        if (wingTarget === "living") {
+          queue.push(stairWaypoint(LOFT_PASS_THROUGH));
+          for (let i = STAIRS_1_TO_2.length - 1; i >= 0; i--) queue.push(stairWaypoint(STAIRS_1_TO_2[i]!));
+        }
       }
     }
   }
 
-  const landing = queue[queue.length - 1] ?? roomHomePoint(targetRoom);
-  appendFloorDestination(queue, landing, targetRoom, finalTarget, toObs, opts);
+  const landing = queue[queue.length - 1] ?? roomHomePoint(wingTarget);
+  if (wingTarget !== targetRoom) {
+    const portal = CROSS_WING_PORTALS[wingTarget];
+    const bridgeObs = getActiveObstacles({
+      room: wingTarget,
+      hasSuitcase: wingTarget === "living" && opts.hasSuitcase,
+      includeBed: false,
+      extraObstacles: opts.extraObstaclesByRoom?.[wingTarget],
+    });
+    pushRouted(queue, landing, portal.exit, wingTarget, bridgeObs);
+    queue.push({ x: portal.exit.x, y: portal.exit.y, portalToRoom: portal.to });
+  } else {
+    appendFloorDestination(queue, landing, targetRoom, finalTarget, toObs, opts);
+  }
 
   return {
     ...state,
@@ -1124,6 +1346,68 @@ export function chooseNextRoomBehavior(
       { poi: "frontDeck", target: clampToRoomFloor(GARDEN_POIS.frontDeck, "garden", obstacles), arriveActivity: "basking", arriveFacing: "left" },
       { poi: "gardenLeftWindow", target: clampToRoomFloor(GARDEN_POIS.gardenLeftWindow, "garden", obstacles), arriveActivity: "gazing", arriveFacing: "left" },
       { poi: "gardenRightWindow", target: clampToRoomFloor(GARDEN_POIS.gardenRightWindow, "garden", obstacles), arriveActivity: "basking", arriveFacing: "right" },
+    ];
+    const filtered = candidates.filter((c) => c.poi !== ctx.lastPoi);
+    const pool = filtered.length > 0 ? filtered : candidates;
+    return pool[Math.floor(rng() * pool.length) % pool.length]!;
+  }
+
+  // East Wing: 1F Courtyard
+  if (room === "courtyard") {
+    if (rng() < 0.32) {
+      return {
+        poi: null,
+        target: randomRoomFloorPoint("courtyard", rng, obstacles),
+        arriveActivity: "idle",
+        arriveFacing: null,
+      };
+    }
+    const candidates: RoamChoice[] = [
+      { poi: "picnic", target: clampToRoomFloor(COURTYARD_POIS.picnic, "courtyard", obstacles), arriveActivity: "idle", arriveFacing: "left" },
+      { poi: "gate", target: clampToRoomFloor(COURTYARD_POIS.gate, "courtyard", obstacles), arriveActivity: "gazing", arriveFacing: "left" },
+      { poi: "lawn", target: clampToRoomFloor(COURTYARD_POIS.lawn, "courtyard", obstacles), arriveActivity: "basking", arriveFacing: "right" },
+      { poi: "porch", target: clampToRoomFloor(COURTYARD_POIS.porch, "courtyard", obstacles), arriveActivity: "idle", arriveFacing: "left" },
+    ];
+    const filtered = candidates.filter((c) => c.poi !== ctx.lastPoi);
+    const pool = filtered.length > 0 ? filtered : candidates;
+    return pool[Math.floor(rng() * pool.length) % pool.length]!;
+  }
+
+  // East Wing: 2F Kitchen
+  if (room === "kitchen") {
+    if (rng() < 0.32) {
+      return {
+        poi: null,
+        target: randomRoomFloorPoint("kitchen", rng, obstacles),
+        arriveActivity: "idle",
+        arriveFacing: null,
+      };
+    }
+    const candidates: RoamChoice[] = [
+      { poi: "kitchenCenter", target: clampToRoomFloor(KITCHEN_POIS.kitchenCenter, "kitchen", obstacles), arriveActivity: "idle", arriveFacing: "left" },
+      { poi: "hearth", target: clampToRoomFloor(KITCHEN_POIS.hearth, "kitchen", obstacles), arriveActivity: "basking", arriveFacing: "left" },
+      { poi: "counter", target: clampToRoomFloor(KITCHEN_POIS.counter, "kitchen", obstacles), arriveActivity: "idle", arriveFacing: "right" },
+      { poi: "kitchenDoor", target: clampToRoomFloor(KITCHEN_POIS.kitchenDoor, "kitchen", obstacles), arriveActivity: "gazing", arriveFacing: "left" },
+    ];
+    const filtered = candidates.filter((c) => c.poi !== ctx.lastPoi);
+    const pool = filtered.length > 0 ? filtered : candidates;
+    return pool[Math.floor(rng() * pool.length) % pool.length]!;
+  }
+
+  // East Wing: 3F Observatory
+  if (room === "observatory") {
+    if (rng() < 0.32) {
+      return {
+        poi: null,
+        target: randomRoomFloorPoint("observatory", rng, obstacles),
+        arriveActivity: "idle",
+        arriveFacing: null,
+      };
+    }
+    const candidates: RoamChoice[] = [
+      { poi: "starMat", target: clampToRoomFloor(OBSERVATORY_POIS.starMat, "observatory", obstacles), arriveActivity: "gazing", arriveFacing: "left" },
+      { poi: "telescopeSpot", target: clampToRoomFloor(OBSERVATORY_POIS.telescopeSpot, "observatory", obstacles), arriveActivity: "gazing", arriveFacing: "left" },
+      { poi: "railing", target: clampToRoomFloor(OBSERVATORY_POIS.railing, "observatory", obstacles), arriveActivity: "basking", arriveFacing: "right" },
     ];
     const filtered = candidates.filter((c) => c.poi !== ctx.lastPoi);
     const pool = filtered.length > 0 ? filtered : candidates;
