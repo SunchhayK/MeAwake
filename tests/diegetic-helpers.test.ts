@@ -133,6 +133,9 @@ describe("diegetic-helpers", () => {
     expect(isDuckNearBowl("living", "napping", { x: 50.0, y: 79.6 })).toBe(false);
     expect(isDuckNearBowl("loft", "idle", { x: 40.0, y: 86.0 })).toBe(false);
     expect(isDuckNearBowl("garden", "swimming", { x: 35.0, y: 86.0 })).toBe(false);
+    expect(isDuckNearBowl("courtyard", "idle", { x: 40.0, y: 86.0 })).toBe(false);
+    expect(isDuckNearBowl("kitchen", "eating", { x: 40.0, y: 86.0 })).toBe(false);
+    expect(isDuckNearBowl("observatory", "idle", { x: 40.0, y: 86.0 })).toBe(false);
   });
 
   it("places speech bubbles with zero overlap against 1F badges at 360px", () => {

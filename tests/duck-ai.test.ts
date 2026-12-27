@@ -491,7 +491,7 @@ describe("multi-room floors, pond swimming, and decor obstacles", () => {
   });
 
   it("maps every ROOM_SLOTS entry to a DECOR_SLOT_ANCHORS coordinate", () => {
-    expect(ROOM_SLOTS.length).toBe(16);
+    expect(ROOM_SLOTS.length).toBe(30);
     for (const slot of ROOM_SLOTS) {
       const key = `${slot.room}:${slot.id}`;
       expect(DECOR_SLOT_ANCHORS[key], `missing anchor for ${key}`).toBeDefined();

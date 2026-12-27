@@ -10,7 +10,8 @@
 
 import type { CSSProperties } from "react";
 import type { PetStage } from "@/lib/game/progression";
-import type { RoomId } from "@/lib/room-slots";
+import { SPECIES_CATALOG, type CompanionStage, type PetSpecies } from "@/lib/pets";
+import { wingForRoom, type RoomId } from "@/lib/room-slots";
 import type { ObstacleEllipse } from "./duck-ai";
 
 export const COTTAGE_WIDTH = 756;
@@ -19,11 +20,17 @@ export const COTTAGE_WH_RATIO = COTTAGE_WIDTH / COTTAGE_HEIGHT; // 0.5625
 export const COTTAGE_HW_RATIO = COTTAGE_HEIGHT / COTTAGE_WIDTH; // 1.7777...
 
 export const COTTAGE_IMAGE = "/assets/house-cottage.png";
+export const ANNEX_IMAGE = "/assets/house-annex.png";
 export const HOUSE_LAYER_BED_RIM = "/assets/house-layers/bed-front-rim.png";
 export const HOUSE_LAYER_PLANT = "/assets/house-layers/plant.png";
 export const HOUSE_LAYER_CALENDAR = "/assets/house-layers/calendar.png";
 export const HOUSE_LAYER_LEFT_WINDOW_FRAME = "/assets/house-layers/left-window-frame.png";
 export const ROOM_BACKDROP = "#EEF6EB";
+
+/** Background image for the wing containing `room` (both wings share 756x1344 + COTTAGE_ZOOM). */
+export function wingImageForRoom(room: RoomId): string {
+  return wingForRoom(room) === "annex" ? ANNEX_IMAGE : COTTAGE_IMAGE;
+}
 
 /**
  * The cottage art spans x ≈ 17%..82.4% and y ≈ 4.24%..94.79%.
@@ -46,11 +53,14 @@ export interface FloorBand {
   floorCenterY: number;
 }
 
-/** Exact vertical bands (% of 1344) for scroll-to-floor, IntersectionObserver, and "Find Mochi". */
+/** Exact vertical bands (% of 1344) for scroll-to-floor, IntersectionObserver, and "Find Pet". */
 export const FLOOR_BANDS: Readonly<Record<RoomId, FloorBand>> = {
   garden: { yMin: 4.32, yMax: 45.54, centerY: 25.67, floorCenterY: 36.83 },
   loft: { yMin: 38.69, yMax: 68.6, centerY: 54.69, floorCenterY: 59.52 },
   living: { yMin: 63.24, yMax: 95.61, centerY: 79.99, floorCenterY: 84.23 },
+  observatory: { yMin: 10.0, yMax: 45.0, centerY: 28.0, floorCenterY: 34.5 },
+  kitchen: { yMin: 42.0, yMax: 69.0, centerY: 55.5, floorCenterY: 59.8 },
+  courtyard: { yMin: 68.0, yMax: 95.5, centerY: 82.0, floorCenterY: 84.8 },
 };
 
 export interface FloorAnchor {
@@ -94,9 +104,9 @@ export function shelfAnchorFor(slot: string | null, fallbackIndex: number): Floo
   return SHELF_ANCHORS[Math.min(SHELF_ANCHORS.length - 1, Math.max(0, index))] ?? SHELF_ANCHORS[0]!;
 }
 
-/** Exact placement coordinates (% of 756x1344 cottage art) for all 16 slots in ROOM_SLOTS. */
+/** Exact placement coordinates (% of 756x1344 wing art) for all 30 slots in ROOM_SLOTS. */
 export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
-  // 1F Living
+  // West Wing: 1F Living
   "living:floor_right_front": { x: 63.23, bottom: 86.61, size: 11.4, padBottom: PROP_PAD(119) },
   "living:wall_right_upper": { x: 71.6, bottom: 71.2, size: 11.0, padBottom: PROP_PAD(119) },
   "living:shelf_1": SHELF_ANCHORS[0]!,
@@ -104,19 +114,39 @@ export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
   "living:shelf_3": SHELF_ANCHORS[2]!,
   "living:shelf_4": SHELF_ANCHORS[3]!,
 
-  // 2F Loft
+  // West Wing: 2F Loft
   "loft:floor_left": { x: 34.13, bottom: 61.16, size: 11.4, padBottom: PROP_PAD(119) },
   "loft:floor_right": { x: 61.9, bottom: 61.76, size: 11.4, padBottom: PROP_PAD(119) },
   "loft:wall_left": { x: 24.4, bottom: 47.4, size: 11.2, padBottom: PROP_PAD(119) },
   "loft:wall_right": { x: 74.2, bottom: 49.7, size: 11.2, padBottom: PROP_PAD(119) },
   "loft:rug": { x: 49.74, bottom: 62.6, size: 25.5, padBottom: PROP_PAD(119) },
 
-  // 3F Garden
+  // West Wing: 3F Garden
   "garden:floor_left": { x: 39.42, bottom: 36.9, size: 11.2, padBottom: PROP_PAD(119) },
   "garden:floor_front": { x: 47.2, bottom: 42.1, size: 10.6, padBottom: PROP_PAD(119) },
   "garden:pond": { x: 55.03, bottom: 36.2, size: 11.2, padBottom: PROP_PAD(119) },
   "garden:wall_left": { x: 41.01, bottom: 29.46, size: 11.0, padBottom: PROP_PAD(119) },
   "garden:wall_right": { x: 69.84, bottom: 32.29, size: 11.0, padBottom: PROP_PAD(119) },
+
+  // East Wing: 1F Courtyard
+  "courtyard:floor_lawn": { x: 64.5, bottom: 85.2, size: 11.2, padBottom: PROP_PAD(119) },
+  "courtyard:floor_porch": { x: 35.5, bottom: 86.4, size: 10.8, padBottom: PROP_PAD(119) },
+  "courtyard:wall_fence_left": { x: 38.0, bottom: 75.5, size: 10.6, padBottom: PROP_PAD(119) },
+  "courtyard:wall_fence_right": { x: 66.5, bottom: 78.2, size: 10.8, padBottom: PROP_PAD(119) },
+  "courtyard:rug": { x: 52.5, bottom: 88.2, size: 25.0, padBottom: PROP_PAD(119) },
+
+  // East Wing: 2F Kitchen
+  "kitchen:floor_left": { x: 37.5, bottom: 61.5, size: 10.8, padBottom: PROP_PAD(119) },
+  "kitchen:floor_right": { x: 63.0, bottom: 61.2, size: 11.2, padBottom: PROP_PAD(119) },
+  "kitchen:wall_left": { x: 42.5, bottom: 48.0, size: 10.6, padBottom: PROP_PAD(119) },
+  "kitchen:wall_right": { x: 71.0, bottom: 52.2, size: 10.8, padBottom: PROP_PAD(119) },
+  "kitchen:rug": { x: 52.0, bottom: 63.0, size: 24.5, padBottom: PROP_PAD(119) },
+
+  // East Wing: 3F Observatory
+  "observatory:floor_left": { x: 34.5, bottom: 35.2, size: 10.8, padBottom: PROP_PAD(119) },
+  "observatory:floor_front": { x: 61.5, bottom: 35.5, size: 10.8, padBottom: PROP_PAD(119) },
+  "observatory:wall_railing": { x: 64.5, bottom: 26.5, size: 11.0, padBottom: PROP_PAD(119) },
+  "observatory:rug": { x: 49.5, bottom: 36.8, size: 22.0, padBottom: PROP_PAD(119) },
 };
 
 /** Per-item visual sizing, bottom padding, opaque sprite hitboxes (% of 128x128), and obstacle radii. */
@@ -200,6 +230,69 @@ const DECOR_ITEM_METRICS: Readonly<
     padBottom: PROP_PAD(119),
     hitbox: { left: 7.0, top: 24.2, width: 85.9, height: 68.8 },
   },
+  // East Wing & expansion decor (measured from actual 128x128 RGBA PNGs)
+  decor_telescope: {
+    size: 11.6,
+    padBottom: 0.0703,
+    hitbox: { left: 12.5, top: 7.0, width: 74.2, height: 85.9 },
+    obsRx: 3.4,
+    obsRy: 1.05,
+  },
+  decor_moon_lantern: {
+    size: 10.4,
+    padBottom: 0.0781,
+    hitbox: { left: 23.4, top: 9.4, width: 53.1, height: 82.8 },
+  },
+  decor_picnic_blanket: {
+    size: 25.0,
+    padBottom: 0.0703,
+    hitbox: { left: 4.7, top: 43.0, width: 90.6, height: 50.0 },
+  },
+  decor_herb_box: {
+    size: 10.8,
+    padBottom: 0.0703,
+    hitbox: { left: 12.5, top: 8.6, width: 75.0, height: 84.4 },
+    obsRx: 3.4,
+    obsRy: 1.05,
+  },
+  decor_tea_kettle: {
+    size: 9.8,
+    padBottom: 0.0703,
+    hitbox: { left: 14.1, top: 13.3, width: 71.9, height: 79.7 },
+    obsRx: 2.9,
+    obsRy: 0.95,
+  },
+  decor_picnic_basket: {
+    size: 10.6,
+    padBottom: 0.0703,
+    hitbox: { left: 8.6, top: 10.2, width: 82.8, height: 82.8 },
+    obsRx: 3.3,
+    obsRy: 1.05,
+  },
+  decor_star_rug: {
+    size: 24.5,
+    padBottom: 0.0703,
+    hitbox: { left: 4.7, top: 43.8, width: 90.6, height: 49.2 },
+  },
+  decor_corgi_cushion: {
+    size: 10.8,
+    padBottom: 0.0703,
+    hitbox: { left: 8.6, top: 26.6, width: 82.8, height: 66.4 },
+    obsRx: 3.3,
+    obsRy: 1.05,
+  },
+  decor_birdbath: {
+    size: 11.4,
+    padBottom: 0.0703,
+    hitbox: { left: 18.8, top: 7.0, width: 62.5, height: 85.9 },
+    obsRx: 3.2,
+    obsRy: 1.0,
+  },
+  decor_paper_lanterns: {
+    size: 12.4,
+    padBottom: 0.1562,
+    hitbox: { left: 5.5, top: 18.8, width: 89.1, height: 65.6 },
+  },
 };
 
 export const DEFAULT_DECOR_HITBOX: HitboxPct = { left: 10, top: 10, width: 80, height: 80 };
@@ -213,7 +306,7 @@ export const BOWL_HITBOX_PCT: HitboxPct = { left: 6, top: 38, width: 88, height:
 
 export function slotCenterPct(room: RoomId, slotId: string): { x: number; y: number } {
   const a = DECOR_SLOT_ANCHORS[`${room}:${slotId}`];
-  if (!a) return { x: 50, y: 84 };
+  if (!a) return { x: 50, y: FLOOR_BANDS[room]?.floorCenterY ?? 84 };
   const heightPct = a.size * COTTAGE_WH_RATIO;
   return { x: a.x, y: a.bottom - heightPct * 0.35 };
 }
@@ -339,7 +432,20 @@ export const SOUVENIR_REACTIONS: Record<string, SouvenirReaction> = {
 };
 
 export type DuckPose = "idle" | "happy";
-export type HatKind = "sprout" | "beanie" | "scarf" | "crown";
+export type PetSpritePose = "idle" | "happy" | "move" | "sleep";
+
+export const HAT_KINDS = [
+  "sprout",
+  "beanie",
+  "scarf",
+  "crown",
+  "beret",
+  "flower_crown",
+  "bow",
+  "chef",
+] as const;
+export type HatKind = (typeof HAT_KINDS)[number];
+export type HatSlot = "head" | "neck";
 
 interface HeadMetrics {
   /** Head center x. */
@@ -348,64 +454,290 @@ interface HeadMetrics {
   top: number;
   /** Head width. */
   w: number;
-  /** Where a scarf loop should wrap. */
+  /** Where a scarf or bow should wrap. */
   neck: number;
 }
 
-/** Measured from each 256px duck sprite (beaks face left). */
-const HEADS: Record<Exclude<PetStage, "egg">, Record<DuckPose, HeadMetrics>> = {
-  duckling: {
-    idle: { cx: 112, top: 84, w: 76, neck: 142 },
-    happy: { cx: 124, top: 96, w: 76, neck: 152 },
+/** Multi-pet rendered widths (% of 756px plane) so 2 pets per floor fit with zero crowding. */
+export const PET_SIZE_PCT = {
+  duck: {
+    egg: 14.5,
+    duckling: 14.5,
+    young: 15.5,
+    teen: 16.2,
+    adult: 16.8,
+  } satisfies Record<PetStage, number>,
+  cat: { baby: 12.5, grown: 14.2 } satisfies Record<CompanionStage, number>,
+  bunny: { baby: 12.5, grown: 14.2 } satisfies Record<CompanionStage, number>,
+  frog: { baby: 12.5, grown: 14.2 } satisfies Record<CompanionStage, number>,
+  corgi: { baby: 12.5, grown: 14.6 } satisfies Record<CompanionStage, number>,
+} as const;
+
+type CompanionSpriteKey = "baby-idle" | "baby-happy" | "grown-idle" | "grown-happy" | "grown-move" | "grown-sleep";
+type CompanionSpecies = Exclude<PetSpecies, "duck">;
+
+/** Measured opaque bounding boxes (% of 256x256 sprites, all padBottom = 1 - 248/256). */
+const COMPANION_HITBOX: Readonly<Record<CompanionSpecies, Readonly<Record<CompanionSpriteKey, HitboxPct>>>> = {
+  cat: {
+    "baby-idle": { left: 21.5, top: 39.8, width: 56.6, height: 57.0 },
+    "baby-happy": { left: 23.0, top: 35.9, width: 53.5, height: 60.9 },
+    "grown-idle": { left: 15.2, top: 22.7, width: 69.5, height: 74.2 },
+    "grown-happy": { left: 14.8, top: 20.3, width: 70.3, height: 76.6 },
+    "grown-move": { left: 10.2, top: 23.8, width: 79.7, height: 73.0 },
+    "grown-sleep": { left: 14.5, top: 52.3, width: 71.1, height: 44.5 },
   },
-  young: {
-    idle: { cx: 104, top: 56, w: 80, neck: 122 },
-    happy: { cx: 114, top: 46, w: 80, neck: 116 },
+  bunny: {
+    "baby-idle": { left: 21.5, top: 42.6, width: 57.0, height: 54.3 },
+    "baby-happy": { left: 19.5, top: 44.9, width: 60.9, height: 52.0 },
+    "grown-idle": { left: 15.6, top: 22.7, width: 68.8, height: 74.2 },
+    "grown-happy": { left: 13.7, top: 20.3, width: 72.7, height: 76.6 },
+    "grown-move": { left: 10.2, top: 18.8, width: 79.7, height: 78.1 },
+    "grown-sleep": { left: 14.5, top: 56.6, width: 71.1, height: 40.2 },
   },
-  teen: {
-    idle: { cx: 100, top: 34, w: 86, neck: 110 },
-    happy: { cx: 116, top: 34, w: 86, neck: 108 },
+  frog: {
+    "baby-idle": { left: 21.5, top: 44.5, width: 57.0, height: 52.3 },
+    "baby-happy": { left: 19.5, top: 41.4, width: 60.9, height: 55.5 },
+    "grown-idle": { left: 12.9, top: 29.3, width: 74.2, height: 67.6 },
+    "grown-happy": { left: 11.7, top: 22.3, width: 76.6, height: 74.6 },
+    "grown-move": { left: 10.2, top: 39.8, width: 79.7, height: 57.0 },
+    "grown-sleep": { left: 14.5, top: 52.0, width: 71.1, height: 44.9 },
   },
-  adult: {
-    idle: { cx: 96, top: 12, w: 92, neck: 100 },
-    happy: { cx: 124, top: 12, w: 92, neck: 100 },
+  corgi: {
+    "baby-idle": { left: 23.8, top: 39.8, width: 52.0, height: 57.0 },
+    "baby-happy": { left: 22.3, top: 35.9, width: 55.1, height: 60.9 },
+    "grown-idle": { left: 15.2, top: 22.7, width: 69.1, height: 74.2 },
+    "grown-happy": { left: 13.3, top: 20.3, width: 73.0, height: 76.6 },
+    "grown-move": { left: 10.2, top: 21.9, width: 79.7, height: 75.0 },
+    "grown-sleep": { left: 14.5, top: 50.0, width: 71.1, height: 46.9 },
   },
 };
 
-/**
- * scale: hat sprite size relative to head width.
- * anchor: fraction of the hat sprite above the attach point.
- * sink: how far below the head top the hat sits, relative to head width.
- */
-const HAT_FIT: Record<HatKind, { scale: number; anchor: number; sink: number; dx: number }> = {
-  sprout: { scale: 0.75, anchor: 0.76, sink: 0.06, dx: 0 },
-  beanie: { scale: 1.3, anchor: 0.87, sink: 0.34, dx: 0 },
-  crown: { scale: 1.05, anchor: 0.75, sink: 0.08, dx: 0 },
-  scarf: { scale: 1.2, anchor: 0.3, sink: 0, dx: 0.1 },
+/** Visually verified head/neck anchor metrics measured directly on 256x256 rulers (all pets face left). */
+export const PET_HEADS = {
+  duck: {
+    duckling: {
+      idle: { cx: 112, top: 84, w: 76, neck: 144 },
+      happy: { cx: 124, top: 96, w: 76, neck: 152 },
+    },
+    young: {
+      idle: { cx: 104, top: 56, w: 80, neck: 122 },
+      happy: { cx: 114, top: 46, w: 80, neck: 116 },
+    },
+    teen: {
+      idle: { cx: 100, top: 34, w: 86, neck: 110 },
+      happy: { cx: 116, top: 34, w: 86, neck: 108 },
+    },
+    adult: {
+      idle: { cx: 92, top: 18, w: 90, neck: 102 },
+      happy: { cx: 122, top: 18, w: 90, neck: 102 },
+    },
+  } satisfies Record<Exclude<PetStage, "egg">, Record<DuckPose, HeadMetrics>>,
+  cat: {
+    "baby-idle": { cx: 112, top: 116, w: 72, neck: 186 },
+    "baby-happy": { cx: 120, top: 106, w: 72, neck: 176 },
+    "grown-idle": { cx: 108, top: 76, w: 84, neck: 156 },
+    "grown-happy": { cx: 118, top: 70, w: 84, neck: 152 },
+    "grown-move": { cx: 98, top: 82, w: 82, neck: 154 },
+    "grown-sleep": { cx: 94, top: 148, w: 76, neck: 214 },
+  } satisfies Record<CompanionSpriteKey, HeadMetrics>,
+  bunny: {
+    "baby-idle": { cx: 114, top: 114, w: 76, neck: 192 },
+    "baby-happy": { cx: 112, top: 120, w: 76, neck: 192 },
+    "grown-idle": { cx: 116, top: 62, w: 90, neck: 156 },
+    "grown-happy": { cx: 126, top: 58, w: 90, neck: 156 },
+    "grown-move": { cx: 92, top: 82, w: 82, neck: 168 },
+    "grown-sleep": { cx: 98, top: 150, w: 82, neck: 224 },
+  } satisfies Record<CompanionSpriteKey, HeadMetrics>,
+  frog: {
+    "baby-idle": { cx: 108, top: 124, w: 76, neck: 182 },
+    "baby-happy": { cx: 116, top: 114, w: 76, neck: 174 },
+    "grown-idle": { cx: 104, top: 84, w: 92, neck: 150 },
+    "grown-happy": { cx: 120, top: 66, w: 94, neck: 146 },
+    "grown-move": { cx: 96, top: 108, w: 86, neck: 170 },
+    "grown-sleep": { cx: 104, top: 140, w: 90, neck: 212 },
+  } satisfies Record<CompanionSpriteKey, HeadMetrics>,
+  corgi: {
+    "baby-idle": { cx: 112, top: 126, w: 70, neck: 190 },
+    "baby-happy": { cx: 114, top: 118, w: 72, neck: 184 },
+    "grown-idle": { cx: 104, top: 84, w: 82, neck: 164 },
+    "grown-happy": { cx: 114, top: 78, w: 82, neck: 160 },
+    "grown-move": { cx: 96, top: 84, w: 82, neck: 162 },
+    "grown-sleep": { cx: 96, top: 154, w: 76, neck: 216 },
+  } satisfies Record<CompanionSpriteKey, HeadMetrics>,
+} as const;
+
+export interface HatFit {
+  /** Hat sprite size relative to head width before species scale multiplier. */
+  scale: number;
+  /** Fraction of the hat sprite above the attach point. */
+  anchor: number;
+  /** How far below head top the hat sits, relative to head width. */
+  sink: number;
+  /** Horizontal offset relative to head width. */
+  dx: number;
+  /** Layer/slot: neckwear renders under headwear and hides gently when sleeping. */
+  slot: HatSlot;
+}
+
+/** Visually verified wearable fit table (zero clipping, snug between ears). */
+export const HAT_FIT: Readonly<Record<HatKind, HatFit>> = {
+  sprout: { scale: 0.66, anchor: 0.8, sink: 0.04, dx: 0.0, slot: "head" },
+  beanie: { scale: 0.96, anchor: 0.86, sink: 0.22, dx: 0.0, slot: "head" },
+  crown: { scale: 0.74, anchor: 0.8, sink: 0.05, dx: 0.0, slot: "head" },
+  beret: { scale: 0.94, anchor: 0.74, sink: 0.14, dx: 0.02, slot: "head" },
+  flower_crown: { scale: 1.02, anchor: 0.76, sink: 0.08, dx: 0.0, slot: "head" },
+  chef: { scale: 0.9, anchor: 0.84, sink: 0.1, dx: 0.0, slot: "head" },
+  scarf: { scale: 1.04, anchor: 0.28, sink: 0.0, dx: 0.03, slot: "neck" },
+  bow: { scale: 0.62, anchor: 0.4, sink: 0.0, dx: 0.0, slot: "neck" },
 };
 
-/** Absolute-position styles (in % of the duck box) for an accessory. */
-export function hatStyle(stage: PetStage, pose: DuckPose, kind: HatKind): CSSProperties | null {
-  if (stage === "egg") return null;
-  const head = HEADS[stage][pose];
+/** Visually verified per-species cosmetic scale and neck offset multipliers. */
+export const SPECIES_COSMETIC_FIT: Readonly<
+  Record<PetSpecies, { headScale: number; neckScale: number; neckDx: number }>
+> = {
+  duck: { headScale: 1.04, neckScale: 1.04, neckDx: 0.06 },
+  cat: { headScale: 0.72, neckScale: 0.9, neckDx: 0.02 },
+  bunny: { headScale: 0.94, neckScale: 0.94, neckDx: 0.02 },
+  frog: { headScale: 0.8, neckScale: 0.88, neckDx: 0.0 },
+  corgi: { headScale: 0.72, neckScale: 0.94, neckDx: 0.03 },
+};
+
+const HAT_ASSET_TO_KIND: Readonly<Record<string, HatKind>> = {
+  "hat-sprout.png": "sprout",
+  "hat-beanie.png": "beanie",
+  "hat-scarf.png": "scarf",
+  "hat-crown.png": "crown",
+  "hat-beret.png": "beret",
+  "hat-flower-crown.png": "flower_crown",
+  "hat-bow.png": "bow",
+  "hat-chef.png": "chef",
+};
+
+function isDuckStage(stage: string): stage is PetStage {
+  return stage === "egg" || stage === "duckling" || stage === "young" || stage === "teen" || stage === "adult";
+}
+
+function companionSpriteKey(stage: string, pose: PetSpritePose): CompanionSpriteKey {
+  if (stage === "grown") {
+    return `grown-${pose}`;
+  }
+  return pose === "happy" ? "baby-happy" : "baby-idle";
+}
+
+function resolvePetHead(species: PetSpecies, stage: string, pose: PetSpritePose): HeadMetrics | null {
+  if (species === "duck") {
+    if (stage === "egg") return null;
+    const duckStage: Exclude<PetStage, "egg"> = isDuckStage(stage) && stage !== "egg" ? stage : "duckling";
+    const duckPose: DuckPose = pose === "happy" ? "happy" : "idle";
+    return PET_HEADS.duck[duckStage][duckPose];
+  }
+  return PET_HEADS[species][companionSpriteKey(stage, pose)];
+}
+
+/** Width (% of 756px wing plane) for any species/stage in the multi-pet layout. */
+export function petSizeFor(species: PetSpecies, stage: string): number {
+  if (species === "duck") {
+    const duckStage: PetStage = isDuckStage(stage) ? stage : "duckling";
+    return PET_SIZE_PCT.duck[duckStage];
+  }
+  const companionStage: CompanionStage = stage === "grown" ? "grown" : "baby";
+  return PET_SIZE_PCT[species][companionStage];
+}
+
+/** Floor anchor for any species/stage at dynamic cottage/annex coordinates (% of 756x1344). */
+export function petAnchorAt(species: PetSpecies, stage: string, x: number, bottom: number): FloorAnchor {
+  return { x, bottom, size: petSizeFor(species, stage), padBottom: DUCK_PAD };
+}
+
+/** Tight opaque hitbox (% of 256x256 sprite) for any species/stage/pose. */
+export function petHitboxPct(species: PetSpecies, stage: string, pose: PetSpritePose = "idle"): HitboxPct {
+  if (species === "duck") {
+    return DUCK_HITBOX[isDuckStage(stage) ? stage : "duckling"];
+  }
+  return COMPANION_HITBOX[species][companionSpriteKey(stage, pose)];
+}
+
+/** Absolute-position styles (% of the 256x256 pet box) for any wearable on any pet. */
+export function petHatStyle(
+  species: PetSpecies,
+  stage: string,
+  pose: PetSpritePose,
+  kind: HatKind,
+): CSSProperties | null {
+  if (species === "duck" && stage === "egg") return null;
   const fit = HAT_FIT[kind];
-  const size = head.w * fit.scale;
-  const cx = head.cx + fit.dx * head.w;
-  const top = kind === "scarf" ? head.neck - fit.anchor * size : head.top + fit.sink * head.w - fit.anchor * size;
+  if (fit.slot === "neck" && pose === "sleep") return null;
+  const head = resolvePetHead(species, stage, pose);
+  if (!head) return null;
+
+  const speciesFit = SPECIES_COSMETIC_FIT[species];
+  const isNeck = fit.slot === "neck";
+  const speciesScale = isNeck ? speciesFit.neckScale : speciesFit.headScale;
+  const dx = isNeck ? fit.dx + speciesFit.neckDx : fit.dx;
+  const sink = species === "duck" && kind === "flower_crown" ? 0.14 : fit.sink;
+
+  const size = head.w * fit.scale * speciesScale;
+  const cx = head.cx + dx * head.w;
+  const top = isNeck
+    ? head.neck - fit.anchor * size
+    : head.top + sink * head.w - fit.anchor * size;
+
   const pct = (v: number) => `${(v / 256) * 100}%`;
   return { left: pct(cx - size / 2), top: pct(top), width: pct(size) };
 }
 
-/** The head center, used to aim hearts and sparkles. */
-export function headCenterPct(stage: PetStage, pose: DuckPose): { x: number; y: number } {
-  if (stage === "egg") return { x: 50, y: 45 };
-  const head = HEADS[stage][pose];
+/** Head center (% of 256x256 pet box) used to aim hearts, sparkles, and Zzz. */
+export function petHeadCenterPct(
+  species: PetSpecies,
+  stage: string,
+  pose: PetSpritePose = "idle",
+): { x: number; y: number } {
+  const head = resolvePetHead(species, stage, pose);
+  if (!head) return { x: 50, y: 45 };
   return { x: (head.cx / 256) * 100, y: ((head.top + head.w * 0.4) / 256) * 100 };
 }
 
+/** Resolves the generated sprite PNG path for any of the 5 species, coats, stages, and poses. */
+export function petSpritePath(
+  species: PetSpecies,
+  coat: string | null | undefined,
+  stage: string,
+  pose: PetSpritePose,
+  hatching = false,
+): string {
+  if (species === "duck") {
+    const duckStage: PetStage = isDuckStage(stage) ? stage : "duckling";
+    return duckSprite(duckStage, pose === "happy" ? "happy" : "idle", hatching);
+  }
+  const coats = SPECIES_CATALOG[species].coats;
+  const safeCoat = coat && coats.includes(coat) ? coat : coats[0]!;
+  const key = companionSpriteKey(stage, pose);
+  return `/assets/pets/${species}/${safeCoat}/${key}.png`;
+}
+
+/** Orders equipped wearables so neckwear (`scarf`, `bow`) always renders under headwear. */
+export function sortWearablesForRender<T extends { kind: HatKind }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aNeck = HAT_FIT[a.kind].slot === "neck" ? 0 : 1;
+    const bNeck = HAT_FIT[b.kind].slot === "neck" ? 0 : 1;
+    return aNeck - bNeck;
+  });
+}
+
+/** Backwards-compatible absolute-position styles (% of the duck box) for an accessory. */
+export function hatStyle(stage: PetStage, pose: DuckPose, kind: HatKind): CSSProperties | null {
+  return petHatStyle("duck", stage, pose, kind);
+}
+
+/** Backwards-compatible duck head center, used to aim hearts and sparkles. */
+export function headCenterPct(stage: PetStage, pose: DuckPose): { x: number; y: number } {
+  return petHeadCenterPct("duck", stage, pose);
+}
+
 export function hatKindFromAsset(assetPath: string): HatKind | null {
-  const m = assetPath.match(/hat-(sprout|beanie|scarf|crown)\.png$/);
-  return (m?.[1] as HatKind | undefined) ?? null;
+  const m = assetPath.match(/(hat-[a-z-]+\.png)(?:$|\?)/);
+  if (!m?.[1]) return null;
+  return HAT_ASSET_TO_KIND[m[1]] ?? null;
 }
 
 export function duckSprite(stage: PetStage, pose: DuckPose, hatching = false): string {
