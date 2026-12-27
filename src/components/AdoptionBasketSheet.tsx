@@ -231,6 +231,40 @@ export function AdoptionBasketSheet({
                 Lift the Blanket! 🧺
               </PixelButton>
             </>
+          ) : pending.species && pending.coat && pickerDef ? (
+            <>
+              <div className="relative grid aspect-square w-28 place-items-center overflow-visible">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,#FFF3B8_0%,#F7E396_52%,transparent_74%)]"
+                />
+                <img
+                  src={petSpritePath(pending.species, pending.coat, "baby", "idle")}
+                  alt={`${formatLabel(pending.coat)} ${pickerDef.label}`}
+                  draggable={false}
+                  className="pixelated relative h-full w-full animate-[mw-pop-in_.35s_ease-out]"
+                />
+              </div>
+              <h3 className="mt-1 font-pixel text-[15px] text-ink">
+                Meet your new {pickerDef.label}!
+              </h3>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                <span className="rounded-md border-[1.5px] border-ink bg-butter px-2 py-0.5 text-[10.5px] font-black text-ink">
+                  {formatLabel(pending.coat)}
+                </span>
+                {pickerTemp ? (
+                  <span className="rounded-md border-[1.5px] border-ink bg-sage px-2 py-0.5 text-[10.5px] font-black text-ink">
+                    {pickerTemp.icon} {pickerTemp.label}
+                  </span>
+                ) : null}
+                <span className="rounded-md border-[1.5px] border-ink bg-[#FFFDF5] px-2 py-0.5 text-[10.5px] font-black text-ink">
+                  {ROOMS[pickerDef.homeRoom].label}
+                </span>
+              </div>
+              <p className="mt-2 text-[11.5px] font-bold text-ink/80">
+                {pickerDef.jobLabel}
+              </p>
+            </>
           ) : (
             <>
               <div className="relative grid aspect-square w-28 place-items-center overflow-visible">
@@ -238,36 +272,19 @@ export function AdoptionBasketSheet({
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,#FFF3B8_0%,#F7E396_52%,transparent_74%)]"
                 />
-                {pending.species && pending.coat ? (
-                  <img
-                    src={petSpritePath(pending.species, pending.coat, "baby", "happy")}
-                    alt={pickerDef?.label ?? "New friend"}
-                    draggable={false}
-                    className="pixelated relative h-full w-full animate-[mw-pop-in_.35s_ease-out]"
-                  />
-                ) : (
-                  <img
-                    src="/assets/props/adoption-basket.png"
-                    alt="Rustling basket"
-                    draggable={false}
-                    className="pixelated relative h-24 w-24 animate-[mw-hop_.7s_ease-out]"
-                  />
-                )}
+                <img
+                  src="/assets/props/adoption-basket.png"
+                  alt="Rustling basket"
+                  draggable={false}
+                  className="pixelated relative h-24 w-24 animate-[mw-hop_.7s_ease-out]"
+                />
               </div>
               <p className="mt-1 font-pixel text-[12px] text-ink">
-                {pickerDef
-                  ? `A ${formatLabel(pending.coat ?? "")} ${pickerDef.label} peeks out!`
-                  : "Tiny paws peek out from the blanket!"}
+                Tiny paws peek out from the blanket!
               </p>
-              {pickerTemp && pickerDef ? (
-                <p className="mt-0.5 text-[11px] font-bold text-ink/65">
-                  {pickerTemp.icon} {pickerTemp.label} · {ROOMS[pickerDef.homeRoom].label}
-                </p>
-              ) : (
-                <p className="mt-0.5 text-[11.5px] font-semibold text-ink/65">
-                  Give them a name to lift the lid and meet them!
-                </p>
-              )}
+              <p className="mt-0.5 text-[11.5px] font-semibold text-ink/65">
+                Give them a name to lift the lid and meet them!
+              </p>
             </>
           )}
         </section>

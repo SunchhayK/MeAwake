@@ -357,7 +357,9 @@ export function PetStatusSheet({
         </div>
 
         {/* Job & location */}
-        <p className="mt-2 text-[11px] font-bold text-ink/80">{speciesDef.jobLabel}</p>
+        <p className="mt-2 text-[11px] font-bold text-ink/80">
+          {speciesDef.jobLabel.replace(/your partner's/i, "your housemate's")}
+        </p>
         <p className="mt-0.5 text-[10.5px] font-semibold text-ink/60">
           {wingMeta.shortLabel} · {roomMeta.label}
         </p>

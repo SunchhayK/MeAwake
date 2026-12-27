@@ -101,14 +101,30 @@ export function chapterTypeLabel(type: HouseChapterType): string {
   return chapterTypeOption(type).label;
 }
 
-export function toDateInput(value: string | null | undefined): string {
+export function toDateInput(value: string | null | undefined, timeZone?: string): string {
   if (!value) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  if (timeZone && value.includes("T")) {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) {
+      try {
+        return new Intl.DateTimeFormat("en-CA", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(date);
+      } catch {
+        // Invalid timezone: fall through to YYYY-MM-DD prefix.
+      }
+    }
+  }
   const m = value.match(/^(\d{4}-\d{2}-\d{2})/);
   return m?.[1] ?? "";
 }
 
-export function formatCalendarDay(value: string | null | undefined): string {
-  const d = toDateInput(value);
+export function formatCalendarDay(value: string | null | undefined, timeZone?: string): string {
+  const d = toDateInput(value, timeZone);
   if (!d) return "";
   const [y, mo, da] = d.split("-").map(Number);
   return new Intl.DateTimeFormat("en-US", {
@@ -229,14 +245,22 @@ export function CopyInviteButton({
   );
 }
 
-/** Read-only invite URL that selects itself on tap for manual copying. */
-export function InviteUrlField({ url, id }: { url: string; id?: string }) {
+/** Read-only invite or sign-in URL that selects itself on tap for manual copying. */
+export function InviteUrlField({
+  url,
+  id,
+  ariaLabel = "Invite link",
+}: {
+  url: string;
+  id?: string;
+  ariaLabel?: string;
+}) {
   return (
     <input
       id={id}
       readOnly
       value={url}
-      aria-label="Invite link"
+      aria-label={ariaLabel}
       onFocus={(e) => e.currentTarget.select()}
       className={`${inputClass} truncate font-mono text-[12px]`}
     />
