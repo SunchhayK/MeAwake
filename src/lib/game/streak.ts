@@ -8,7 +8,7 @@ import {
   type CycleDate,
 } from "./time";
 
-/** Each partner's day rolls over at 4:00 AM local time. */
+/** Each member's day rolls over at 4:00 AM local time. */
 export const CYCLE_RESET_HOUR = 4;
 
 /** One Cozy Blanket is earned at every multiple of this streak length. */
@@ -37,7 +37,7 @@ export function getBowlState(partnersFed: number): BowlState {
 export interface StreakState {
   currentStreak: number;
   longestStreak: number;
-  /** Last cycle date where both partners fed the pet. */
+  /** Last cycle date where both people fed the pet. */
   lastStreakCycle: CycleDate | null;
   freezeTokens: number;
 }
@@ -45,7 +45,7 @@ export interface StreakState {
 export interface BowlAndStreakInput {
   /** The cycle being evaluated, usually the viewer's current local cycle. */
   cycleDate: CycleDate;
-  /** Whether each partner has fed the pet in `cycleDate`. */
+  /** Whether each member has fed the pet in `cycleDate`. */
   fed: { you: boolean; partner: boolean };
   state: StreakState;
   /** Most recent cycle where anyone fed the pet (including `cycleDate`). */
@@ -145,5 +145,205 @@ export function evaluateDailyBowlAndStreak(input: BowlAndStreakInput): BowlAndSt
     freezesUsed,
     freezeEarned,
     missedDays,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Timezone-safe date-label bowl evaluation
+
+/**
+ * Picks which date label `D` represents the active shared bowl for a viewer.
+ *
+ * A cycle date `D` fills when BOTH members have at least one feeding activity
+ * with `localCycleDate === D` (in their own 4:00 AM local cycle), regardless of
+ * which partner finishes day `D` second.
+ *
+ * When both members are on the same cycle date (or the viewer is behind), the
+ * viewer's own cycle is active. When the viewer has rolled ahead (`viewerCycle >
+ * partnerCycle`) and neither person has started `viewerCycle` yet, we keep
+ * `partnerCycle` active if it has activity so a half or just-completed bowl
+ * stays visible until the viewer feeds their new day or the partner rolls over.
+ */
+function pickActiveCycle(
+  viewerCycle: CycleDate,
+  partnerCycle: CycleDate,
+  viewerFedSet: ReadonlySet<CycleDate>,
+  partnerFedSet: ReadonlySet<CycleDate>,
+): CycleDate {
+  if (viewerCycle <= partnerCycle) return viewerCycle;
+  if (viewerFedSet.has(viewerCycle) || partnerFedSet.has(viewerCycle)) return viewerCycle;
+  if (viewerFedSet.has(partnerCycle) || partnerFedSet.has(partnerCycle)) return partnerCycle;
+  return viewerCycle;
+}
+
+function maxCycleDate(values: readonly (CycleDate | null | undefined)[]): CycleDate | null {
+  let latest: CycleDate | null = null;
+  for (const value of values) {
+    if (!value) continue;
+    if (latest === null || value > latest) latest = value;
+  }
+  return latest;
+}
+
+export interface ResolvePairBowlInput {
+  now: Date;
+  viewerTz: string;
+  partnerTz: string;
+  viewerFedCycles: readonly CycleDate[];
+  partnerFedCycles: readonly CycleDate[];
+}
+
+export interface PairBowlView {
+  viewerCycle: CycleDate;
+  partnerCycle: CycleDate;
+  /** The cycle date label `D` being displayed for the shared bowl. */
+  activeCycle: CycleDate;
+  /** Whether the viewer has logged a feed with `localCycleDate === activeCycle`. */
+  viewerFed: boolean;
+  /** Whether the partner has logged a feed with `localCycleDate === activeCycle`. */
+  partnerFed: boolean;
+  bowl: BowlState;
+}
+
+/**
+ * Resolves the shared bowl view for one viewer without comparing mismatched
+ * local cycle dates.
+ *
+ * A cycle date `D` fills when BOTH members have at least one feeding activity
+ * with `localCycleDate === D` (in their own 4:00 AM local cycle), regardless of
+ * which partner finishes day `D` second.
+ */
+export function resolvePairBowlForViewer(input: ResolvePairBowlInput): PairBowlView {
+  const viewerCycle = getLocalCycleDate(input.now, input.viewerTz);
+  const partnerCycle = getLocalCycleDate(input.now, input.partnerTz);
+  const viewerFedSet = new Set(input.viewerFedCycles);
+  const partnerFedSet = new Set(input.partnerFedCycles);
+  const activeCycle = pickActiveCycle(viewerCycle, partnerCycle, viewerFedSet, partnerFedSet);
+  const viewerFed = viewerFedSet.has(activeCycle);
+  const partnerFed = partnerFedSet.has(activeCycle);
+  return {
+    viewerCycle,
+    partnerCycle,
+    activeCycle,
+    viewerFed,
+    partnerFed,
+    bowl: getBowlState(Number(viewerFed) + Number(partnerFed)),
+  };
+}
+
+export interface PairBowlDatesInput {
+  viewerCycle: CycleDate;
+  partnerCycle: CycleDate;
+  viewerFedCycles: readonly CycleDate[];
+  partnerFedCycles: readonly CycleDate[];
+  state: StreakState;
+  lastFedCycleDate?: CycleDate | null;
+}
+
+export interface PairBowlDatesResult extends BowlAndStreakResult {
+  /** The cycle date label `D` being displayed/evaluated for the shared bowl. */
+  activeCycle: CycleDate;
+  viewerCycle: CycleDate;
+  partnerCycle: CycleDate;
+  /** Whether the viewer has fed `activeCycle` (in their own 4:00 AM cycle). */
+  viewerFed: boolean;
+  /** Whether the partner has fed `activeCycle` (in their own 4:00 AM cycle). */
+  partnerFed: boolean;
+  /**
+   * Ordered list (oldest to newest) of cycle date labels `D` where BOTH members
+   * have at least one feeding activity with `localCycleDate === D` and `D` is
+   * newer than `state.lastStreakCycle`.
+   */
+  newlyCompletedCycles: CycleDate[];
+}
+
+/**
+ * Date-label bowl and streak evaluator safe for any timezone offset (including
+ * 12h+ pairs such as Montreal and Phnom Penh or Los Angeles and Tokyo).
+ *
+ * A cycle date `D` fills when BOTH members have at least one feeding activity
+ * with `localCycleDate === D` (in their own 4:00 AM local cycle), regardless of
+ * which partner finishes day `D` second.
+ *
+ * Every date `D` present in both `viewerFedCycles` and `partnerFedCycles` that
+ * is strictly newer than `state.lastStreakCycle` is returned in
+ * `newlyCompletedCycles` (ascending) and applied in order to advance the streak
+ * so callers can also increment `lifetimeFullBowls` by
+ * `newlyCompletedCycles.length`.
+ */
+export function evaluatePairBowlDates(input: PairBowlDatesInput): PairBowlDatesResult {
+  const { viewerCycle, partnerCycle, viewerFedCycles, partnerFedCycles, state } = input;
+  const viewerFedSet = new Set(viewerFedCycles);
+  const partnerFedSet = new Set(partnerFedCycles);
+  const activeCycle = pickActiveCycle(viewerCycle, partnerCycle, viewerFedSet, partnerFedSet);
+  const viewerFed = viewerFedSet.has(activeCycle);
+  const partnerFed = partnerFedSet.has(activeCycle);
+  const bowl = getBowlState(Number(viewerFed) + Number(partnerFed));
+
+  const newlyCompletedCycles: CycleDate[] = [];
+  for (const cycle of viewerFedSet) {
+    if (!partnerFedSet.has(cycle)) continue;
+    if (state.lastStreakCycle === null || cycle > state.lastStreakCycle) {
+      newlyCompletedCycles.push(cycle);
+    }
+  }
+  newlyCompletedCycles.sort();
+
+  let next: StreakState = { ...state };
+  let streakIncremented = false;
+  let streakBroken = false;
+  let freezesUsed = 0;
+  let freezeEarned = false;
+
+  for (const cycle of newlyCompletedCycles) {
+    const step = evaluateDailyBowlAndStreak({
+      cycleDate: cycle,
+      fed: { you: true, partner: true },
+      state: next,
+      lastFedCycleDate: cycle,
+    });
+    next = step.state;
+    streakIncremented = streakIncremented || step.streakIncremented;
+    streakBroken = streakBroken || step.streakBroken;
+    freezesUsed += step.freezesUsed;
+    freezeEarned = freezeEarned || step.freezeEarned;
+  }
+
+  // Only expire a streak against a date label both partners have moved into, so
+  // the leading partner never breaks the streak while the lagging partner still
+  // has hours left in the shared day.
+  const streakCheckCycle = viewerCycle < partnerCycle ? viewerCycle : partnerCycle;
+  const lastFed = maxCycleDate([
+    input.lastFedCycleDate ?? null,
+    ...viewerFedCycles,
+    ...partnerFedCycles,
+  ]);
+  const missedDays = countMissedDays(lastFed, activeCycle);
+  const mood = derivePetMood(bowl, missedDays);
+
+  if (next.currentStreak > 0 && next.lastStreakCycle !== null) {
+    const gap = daysBetween(next.lastStreakCycle, streakCheckCycle);
+    const skipped = Math.max(0, gap - 1);
+    if (gap > 0 && skipped > next.freezeTokens) {
+      next = { ...next, currentStreak: 0 };
+      streakBroken = true;
+    }
+  }
+
+  return {
+    activeCycle,
+    viewerCycle,
+    partnerCycle,
+    viewerFed,
+    partnerFed,
+    bowl,
+    mood,
+    state: next,
+    streakIncremented,
+    streakBroken,
+    freezesUsed,
+    freezeEarned,
+    missedDays,
+    newlyCompletedCycles,
   };
 }

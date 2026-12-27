@@ -4,14 +4,21 @@ import {
   countMissedDays,
   derivePetMood,
   evaluateDailyBowlAndStreak,
+  evaluatePairBowlDates,
   getBowlState,
   getLocalCycleDate,
+  resolvePairBowlForViewer,
   type StreakState,
 } from "@/lib/game/streak";
 import { addDays, daysBetween, startOfWeek, zonedTimeToUtc } from "@/lib/game/time";
 
 const MTL = "America/Toronto";
+const PNH = "Asia/Phnom_Penh";
 const HCM = "Asia/Ho_Chi_Minh";
+const LON = "Europe/London";
+const NYC = "America/New_York";
+const LAX = "America/Los_Angeles";
+const TYO = "Asia/Tokyo";
 
 const fresh: StreakState = { currentStreak: 0, longestStreak: 0, lastStreakCycle: null, freezeTokens: 0 };
 const both = { you: true, partner: true };
@@ -230,5 +237,215 @@ describe("evaluateDailyBowlAndStreak", () => {
     const r = evaluateDailyBowlAndStreak({ cycleDate: date, fed: both, state });
     expect(r.freezesUsed).toBe(1);
     expect(r.state).toMatchObject({ currentStreak: 15, freezeTokens: 0 });
+  });
+});
+
+describe("resolvePairBowlForViewer and evaluatePairBowlDates", () => {
+  it("matches feeds by cycle date label when Montreal finishes 12 hours after Phnom Penh", () => {
+    // 2026-12-18 20:00 EST = 2026-12-19 01:00 UTC (already 08:00 AM Dec 19 in Phnom Penh).
+    const mtlEvening = new Date("2026-12-19T01:00:00Z");
+
+    const beforeMtlFeeds = resolvePairBowlForViewer({
+      now: mtlEvening,
+      viewerTz: MTL,
+      partnerTz: PNH,
+      viewerFedCycles: [],
+      partnerFedCycles: ["2026-12-18"],
+    });
+    expect(beforeMtlFeeds).toEqual({
+      viewerCycle: "2026-12-18",
+      partnerCycle: "2026-12-19",
+      activeCycle: "2026-12-18",
+      viewerFed: false,
+      partnerFed: true,
+      bowl: "half",
+    });
+
+    const afterMtlFeeds = resolvePairBowlForViewer({
+      now: mtlEvening,
+      viewerTz: MTL,
+      partnerTz: PNH,
+      viewerFedCycles: ["2026-12-18"],
+      partnerFedCycles: ["2026-12-18"],
+    });
+    expect(afterMtlFeeds).toMatchObject({
+      activeCycle: "2026-12-18",
+      viewerFed: true,
+      partnerFed: true,
+      bowl: "full",
+    });
+
+    // Leading partner (Phnom Penh, 08:00 AM Dec 19) also sees Dec 18 full until they feed Dec 19.
+    const pnhMorning = resolvePairBowlForViewer({
+      now: mtlEvening,
+      viewerTz: PNH,
+      partnerTz: MTL,
+      viewerFedCycles: ["2026-12-18"],
+      partnerFedCycles: ["2026-12-18"],
+    });
+    expect(pnhMorning).toMatchObject({
+      viewerCycle: "2026-12-19",
+      partnerCycle: "2026-12-18",
+      activeCycle: "2026-12-18",
+      bowl: "full",
+    });
+
+    // Once Phnom Penh feeds Dec 19, activeCycle moves cleanly to Dec 19.
+    const pnhStartsNewDay = resolvePairBowlForViewer({
+      now: new Date("2026-12-19T13:00:00Z"),
+      viewerTz: PNH,
+      partnerTz: MTL,
+      viewerFedCycles: ["2026-12-18", "2026-12-19"],
+      partnerFedCycles: ["2026-12-18"],
+    });
+    expect(pnhStartsNewDay).toMatchObject({
+      activeCycle: "2026-12-19",
+      viewerFed: true,
+      partnerFed: false,
+      bowl: "half",
+    });
+  });
+
+  it("returns ordered newlyCompletedCycles and stays idempotent", () => {
+    const startState: StreakState = {
+      currentStreak: 2,
+      longestStreak: 2,
+      lastStreakCycle: "2026-12-10",
+      freezeTokens: 0,
+    };
+    const r = evaluatePairBowlDates({
+      viewerCycle: "2026-12-12",
+      partnerCycle: "2026-12-13",
+      viewerFedCycles: ["2026-12-12", "2026-12-10", "2026-12-11"],
+      partnerFedCycles: ["2026-12-11", "2026-12-12"],
+      state: startState,
+    });
+    expect(r.newlyCompletedCycles).toEqual(["2026-12-11", "2026-12-12"]);
+    expect(r.state).toMatchObject({
+      currentStreak: 4,
+      longestStreak: 4,
+      lastStreakCycle: "2026-12-12",
+    });
+    expect(r.bowl).toBe("full");
+
+    // Re-running with updated state produces no duplicate completion.
+    const again = evaluatePairBowlDates({
+      viewerCycle: "2026-12-12",
+      partnerCycle: "2026-12-13",
+      viewerFedCycles: ["2026-12-12", "2026-12-10", "2026-12-11"],
+      partnerFedCycles: ["2026-12-11", "2026-12-12"],
+      state: r.state,
+    });
+    expect(again.newlyCompletedCycles).toEqual([]);
+    expect(again.state).toEqual(r.state);
+  });
+
+  it("does not prematurely break the streak while the lagging partner's day is still open", () => {
+    const state: StreakState = {
+      currentStreak: 5,
+      longestStreak: 5,
+      lastStreakCycle: "2026-12-17",
+      freezeTokens: 0,
+    };
+    const waiting = evaluatePairBowlDates({
+      viewerCycle: "2026-12-19",
+      partnerCycle: "2026-12-18",
+      viewerFedCycles: ["2026-12-18"],
+      partnerFedCycles: ["2026-12-17"],
+      state,
+    });
+    expect(waiting.activeCycle).toBe("2026-12-18");
+    expect(waiting.bowl).toBe("half");
+    expect(waiting.streakBroken).toBe(false);
+    expect(waiting.state.currentStreak).toBe(5);
+
+    // Once both roll into 2026-12-19 without finishing 2026-12-18, it breaks.
+    const expired = evaluatePairBowlDates({
+      viewerCycle: "2026-12-19",
+      partnerCycle: "2026-12-19",
+      viewerFedCycles: ["2026-12-18"],
+      partnerFedCycles: ["2026-12-17"],
+      state,
+    });
+    expect(expired.streakBroken).toBe(true);
+    expect(expired.state.currentStreak).toBe(0);
+  });
+
+  function simulate30Days(
+    startDate: string,
+    tzA: string,
+    tzB: string,
+    hourA = 20,
+    hourB = 20,
+  ) {
+    const events: Array<{ at: Date; who: "a" | "b"; tz: string; partnerTz: string }> = [];
+    for (let i = 0; i < 30; i += 1) {
+      const date = addDays(startDate, i);
+      events.push({ at: zonedTimeToUtc(date, tzA, hourA, 0), who: "a", tz: tzA, partnerTz: tzB });
+      events.push({ at: zonedTimeToUtc(date, tzB, hourB, 0), who: "b", tz: tzB, partnerTz: tzA });
+    }
+    events.sort((x, y) => x.at.getTime() - y.at.getTime());
+
+    const fedA: string[] = [];
+    const fedB: string[] = [];
+    let state: StreakState = fresh;
+    let lifetimeFullBowls = 0;
+    let naiveFullBowls = 0;
+
+    for (const ev of events) {
+      const viewerCycle = getLocalCycleDate(ev.at, ev.tz);
+      const partnerCycle = getLocalCycleDate(ev.at, ev.partnerTz);
+      if (ev.who === "a") fedA.push(viewerCycle);
+      else fedB.push(viewerCycle);
+
+      const viewerFed = ev.who === "a" ? fedA : fedB;
+      const partnerFed = ev.who === "a" ? fedB : fedA;
+
+      // Old buggy check: compared viewer's cycle against partner's current cycle.
+      if (viewerFed.includes(viewerCycle) && partnerFed.includes(partnerCycle)) {
+        naiveFullBowls += 1;
+      }
+
+      const result = evaluatePairBowlDates({
+        viewerCycle,
+        partnerCycle,
+        viewerFedCycles: viewerFed,
+        partnerFedCycles: partnerFed,
+        state,
+      });
+      lifetimeFullBowls += result.newlyCompletedCycles.length;
+      state = result.state;
+    }
+
+    return { lifetimeFullBowls, naiveFullBowls, state };
+  }
+
+  it.each([
+    ["0h offset (UTC + UTC)", "UTC", "UTC", 30],
+    ["5h offset (Toronto + London)", MTL, LON, 30],
+    ["8h offset (Los Angeles + London)", LAX, LON, 30],
+    ["12h offset (Montreal + Phnom Penh, 8 PM + 8 PM)", MTL, PNH, 30],
+    ["14h offset (New York + Tokyo, 8 PM + 8 PM)", NYC, TYO, 30],
+    ["17h offset (Los Angeles + Tokyo, 8 PM + 8 PM)", LAX, TYO, 30],
+  ] as const)("achieves full bowls across 30 days for %s", (_label, tzA, tzB, expected) => {
+    const sim = simulate30Days("2026-12-01", tzA, tzB);
+    expect(sim.lifetimeFullBowls).toBe(expected);
+    expect(sim.state.currentStreak).toBe(expected);
+    expect(sim.state.longestStreak).toBe(expected);
+    expect(sim.state.freezeTokens).toBe(MAX_FREEZE_TOKENS);
+  });
+
+  it("proves Montreal <-> Phnom Penh 8 PM + 8 PM fixes the 0/30 bug", () => {
+    const sim = simulate30Days("2026-12-01", MTL, PNH, 20, 20);
+    expect(sim.naiveFullBowls).toBe(0);
+    expect(sim.lifetimeFullBowls).toBeGreaterThanOrEqual(29);
+    expect(sim.lifetimeFullBowls).toBe(30);
+  });
+
+  it("stays intact across DST spring-forward for Montreal <-> Phnom Penh", () => {
+    const sim = simulate30Days("2027-03-01", MTL, PNH, 20, 20);
+    expect(sim.lifetimeFullBowls).toBeGreaterThanOrEqual(29);
+    expect(sim.lifetimeFullBowls).toBe(30);
+    expect(sim.state.currentStreak).toBe(30);
   });
 });

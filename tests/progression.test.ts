@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTIVITY_REWARDS,
+  BONUS_ACTIVITY_REWARDS,
+  BONUS_ACTIVITY_TYPES,
+  BONUS_DAILY_CAPS,
   DAILY_EXP_CAPS,
+  FAVORITE_TREAT_BONUS,
   LEVEL_UP_STAR_BONUS,
   MAX_LEVEL,
   applyExpGain,
   expBarFraction,
   getActivityReward,
+  getBonusReward,
   hasRadiantFlair,
   hatchEgg,
   stageForLevel,
@@ -136,6 +141,25 @@ describe("daily caps and rewards", () => {
     expect(ACTIVITY_REWARDS.photo.exp).toBe(30);
     expect(ACTIVITY_REWARDS.prompt.exp).toBe(25);
     expect(ACTIVITY_REWARDS.moment.exp).toBe(50);
+  });
+
+  it("supports bonus treat, feast, and gift rewards with caps and favorite boost", () => {
+    expect(BONUS_ACTIVITY_TYPES).toEqual(["treat", "feast", "gift"]);
+    expect(BONUS_DAILY_CAPS).toEqual({ treat: 3, feast: 1, gift: 2 });
+
+    expect(getBonusReward("treat", 0)).toEqual({ ...BONUS_ACTIVITY_REWARDS.treat, capped: false });
+    expect(getBonusReward("treat", 1, { favoriteTreat: true })).toEqual({
+      exp: BONUS_ACTIVITY_REWARDS.treat.exp + FAVORITE_TREAT_BONUS.exp,
+      stars: BONUS_ACTIVITY_REWARDS.treat.stars + FAVORITE_TREAT_BONUS.stars,
+      capped: false,
+    });
+    expect(getBonusReward("treat", 3)).toEqual({ exp: 0, stars: 0, capped: true });
+
+    expect(getBonusReward("feast", 0)).toEqual({ ...BONUS_ACTIVITY_REWARDS.feast, capped: false });
+    expect(getBonusReward("feast", 1).capped).toBe(true);
+
+    expect(getBonusReward("gift", 0)).toEqual({ ...BONUS_ACTIVITY_REWARDS.gift, capped: false });
+    expect(getBonusReward("gift", 2).capped).toBe(true);
   });
 });
 

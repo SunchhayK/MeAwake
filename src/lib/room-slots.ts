@@ -1,16 +1,71 @@
 /**
- * Room and decor slot definitions shared by the server and client components.
+ * Room, wing, and decor slot definitions shared by the server and client components.
  * Browser-safe: no Drizzle or Node imports.
  */
 
-export type RoomId = "living" | "loft" | "garden";
+export type WingId = "cottage" | "annex";
 
-export const ROOM_IDS: readonly RoomId[] = ["living", "loft", "garden"];
+export const WING_IDS: readonly WingId[] = ["cottage", "annex"];
 
-export const ROOMS: Readonly<Record<RoomId, { id: RoomId; floor: number; label: string }>> = {
-  living: { id: "living", floor: 1, label: "1F Living" },
-  loft: { id: "loft", floor: 2, label: "2F Loft" },
-  garden: { id: "garden", floor: 3, label: "3F Garden" },
+export type RoomId = "living" | "loft" | "garden" | "courtyard" | "kitchen" | "observatory";
+
+export const ROOM_IDS: readonly RoomId[] = [
+  "living",
+  "loft",
+  "garden",
+  "courtyard",
+  "kitchen",
+  "observatory",
+];
+
+export interface WingMeta {
+  id: WingId;
+  label: string;
+  shortLabel: string;
+  /** Top-to-bottom floor order (3F -> 2F -> 1F). */
+  rooms: readonly RoomId[];
+}
+
+export const WINGS: Readonly<Record<WingId, WingMeta>> = {
+  cottage: {
+    id: "cottage",
+    label: "Main Cottage",
+    shortLabel: "West Wing",
+    rooms: ["garden", "loft", "living"],
+  },
+  annex: {
+    id: "annex",
+    label: "Yard & Annex",
+    shortLabel: "East Wing",
+    rooms: ["observatory", "kitchen", "courtyard"],
+  },
+};
+
+export interface RoomMeta {
+  id: RoomId;
+  wing: WingId;
+  floor: 1 | 2 | 3;
+  label: string;
+  shortLabel: string;
+  icon: string;
+}
+
+export const ROOMS: Readonly<Record<RoomId, RoomMeta>> = {
+  living: { id: "living", wing: "cottage", floor: 1, label: "1F Living", shortLabel: "Living", icon: "🛋️" },
+  loft: { id: "loft", wing: "cottage", floor: 2, label: "2F Loft", shortLabel: "Loft", icon: "🛏️" },
+  garden: { id: "garden", wing: "cottage", floor: 3, label: "3F Garden", shortLabel: "Garden", icon: "🌿" },
+  courtyard: { id: "courtyard", wing: "annex", floor: 1, label: "1F Courtyard", shortLabel: "Courtyard", icon: "🧺" },
+  kitchen: { id: "kitchen", wing: "annex", floor: 2, label: "2F Kitchen", shortLabel: "Kitchen", icon: "🍳" },
+  observatory: { id: "observatory", wing: "annex", floor: 3, label: "3F Observatory", shortLabel: "Observatory", icon: "🔭" },
+};
+
+const ADJACENT_ROOMS: Readonly<Record<RoomId, RoomId>> = {
+  living: "courtyard",
+  courtyard: "living",
+  loft: "kitchen",
+  kitchen: "loft",
+  garden: "observatory",
+  observatory: "garden",
 };
 
 export type DecorSlotKind = "floor" | "wall" | "rug" | "pond" | "shelf";
@@ -26,6 +81,7 @@ export interface RoomSlot {
 }
 
 export const ROOM_SLOTS: readonly RoomSlot[] = [
+  // West Wing: Main Cottage (16 existing slots, unchanged)
   { id: "floor_right_front", room: "living", kind: "floor", label: "Front right floor" },
   { id: "wall_right_upper", room: "living", kind: "wall", label: "Upper right wall" },
   { id: "shelf_1", room: "living", kind: "shelf", label: "Shelf 1" },
@@ -44,7 +100,29 @@ export const ROOM_SLOTS: readonly RoomSlot[] = [
   { id: "pond", room: "garden", kind: "pond", label: "Pond" },
   { id: "wall_left", room: "garden", kind: "wall", label: "Left fence" },
   { id: "wall_right", room: "garden", kind: "wall", label: "Right fence" },
+
+  // East Wing: Yard & Annex (14 new slots, 30 total)
+  { id: "floor_lawn", room: "courtyard", kind: "floor", label: "Lawn spot" },
+  { id: "floor_porch", room: "courtyard", kind: "floor", label: "Porch step" },
+  { id: "wall_fence_left", room: "courtyard", kind: "wall", label: "Left fence" },
+  { id: "wall_fence_right", room: "courtyard", kind: "wall", label: "Right fence" },
+  { id: "rug", room: "courtyard", kind: "rug", label: "Picnic lawn spot" },
+
+  { id: "floor_left", room: "kitchen", kind: "floor", label: "Left counter floor" },
+  { id: "floor_right", room: "kitchen", kind: "floor", label: "Right nook floor" },
+  { id: "wall_left", room: "kitchen", kind: "wall", label: "Left wall" },
+  { id: "wall_right", room: "kitchen", kind: "wall", label: "Right wall" },
+  { id: "rug", room: "kitchen", kind: "rug", label: "Kitchen rug" },
+
+  { id: "floor_left", room: "observatory", kind: "floor", label: "Left terrace" },
+  { id: "floor_front", room: "observatory", kind: "floor", label: "Front terrace" },
+  { id: "wall_railing", room: "observatory", kind: "wall", label: "Railing" },
+  { id: "rug", room: "observatory", kind: "rug", label: "Stargazing mat" },
 ];
+
+export function isWingId(value: unknown): value is WingId {
+  return typeof value === "string" && (WING_IDS as readonly string[]).includes(value);
+}
 
 export function isRoomId(value: unknown): value is RoomId {
   return typeof value === "string" && (ROOM_IDS as readonly string[]).includes(value);
@@ -52,6 +130,18 @@ export function isRoomId(value: unknown): value is RoomId {
 
 export function isDecorSlotKind(value: unknown): value is DecorSlotKind {
   return typeof value === "string" && (DECOR_SLOT_KINDS as readonly string[]).includes(value);
+}
+
+export function wingForRoom(room: RoomId): WingId {
+  return ROOMS[room].wing;
+}
+
+export function roomsInWing(wing: WingId): readonly RoomId[] {
+  return WINGS[wing].rooms;
+}
+
+export function adjacentRoomAcrossWing(room: RoomId): RoomId {
+  return ADJACENT_ROOMS[room];
 }
 
 export function slotsForRoom(room: RoomId): RoomSlot[] {

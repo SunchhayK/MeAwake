@@ -7,7 +7,15 @@ import {
   pickDailyQuestKeys,
   updateQuestProgress,
 } from "@/lib/game/quests";
-import { promptForCycle, visiblePromptAnswers } from "@/lib/game/prompts";
+import {
+  PROMPT_POOL,
+  RELATIONSHIP_TYPES,
+  TAGGED_PROMPTS,
+  promptForCycle,
+  promptsForRelationship,
+  visiblePromptAnswers,
+} from "@/lib/game/prompts";
+import { addDays } from "@/lib/game/time";
 
 const quest = (key: keyof typeof QUEST_CATALOG, progress = 0) => ({
   questKey: key,
@@ -38,15 +46,23 @@ describe("quest selection", () => {
     const weekly = rows.find((r) => r.scope === "weekly");
     expect(weekly).toMatchObject({ questKey: "weekly_moment", cycleDate: "2026-12-14", expReward: 100, starsReward: 30 });
   });
+
+  it("uses neutral pair wording across quest descriptions", () => {
+    expect(QUEST_CATALOG.full_bowl.description).toMatch(/both people/i);
+    expect(QUEST_CATALOG.morning_note.description).toMatch(/housemate/i);
+    for (const def of Object.values(QUEST_CATALOG)) {
+      expect(def.description).not.toMatch(/\bpartner\b|\bduck\b/i);
+    }
+  });
 });
 
 describe("quest progress", () => {
-  it("completes Full Bowl when both partners fed and pays once", () => {
+  it("completes Full Bowl when both people fed and pays once", () => {
     const half = updateQuestProgress(quest("full_bowl"), { type: "checkin", partnersFed: 1 });
     expect(half).toMatchObject({ changed: true, justCompleted: false });
     const full = updateQuestProgress(half.quest, { type: "photo", partnersFed: 2 });
     expect(full.justCompleted).toBe(true);
-    expect(full.reward).toEqual({ exp: 40, stars: 10 });
+    expect(full.reward).toEqual({ exp: 40, stars: 10, bonus: "treat" });
     const again = updateQuestProgress(full.quest, { type: "checkin", partnersFed: 2 });
     expect(again).toMatchObject({ changed: false, justCompleted: false, reward: { exp: 0, stars: 0 } });
   });
@@ -71,13 +87,27 @@ describe("quest progress", () => {
     ).toBe(true);
   });
 
+  it("supports treat, feast, and gift bonus quests", () => {
+    const treat = updateQuestProgress(quest("share_treat"), { type: "treat" });
+    expect(treat.justCompleted).toBe(true);
+    expect(treat.reward).toEqual({ exp: 15, stars: 4, bonus: "treat" });
+
+    const feast = updateQuestProgress(quest("host_feast"), { type: "feast" });
+    expect(feast.justCompleted).toBe(true);
+    expect(feast.reward).toEqual({ exp: 45, stars: 15, bonus: "feast" });
+
+    const gift = updateQuestProgress(quest("send_gift"), { type: "gift" });
+    expect(gift.justCompleted).toBe(true);
+    expect(gift.reward).toEqual({ exp: 25, stars: 8, bonus: "gift" });
+  });
+
   it("applies one event across all quests and totals rewards", () => {
     const r = applyQuestEvent(
       [quest("drop_photo"), quest("full_bowl", 1), quest("weekly_moment")],
       { type: "photo", partnersFed: 2 },
     );
     expect(r.completed.map((q) => q.questKey)).toEqual(["drop_photo", "full_bowl"]);
-    expect(r.reward).toEqual({ exp: 70, stars: 15 });
+    expect(r.reward).toEqual({ exp: 70, stars: 15, bonuses: ["treat", "treat"] });
   });
 
   it("ignores unknown quest keys", () => {
@@ -87,12 +117,41 @@ describe("quest progress", () => {
 });
 
 describe("prompts", () => {
-  it("gives both partners the same prompt per cycle", () => {
-    expect(promptForCycle("2026-12-18")).toBe(promptForCycle("2026-12-18"));
-    expect(promptForCycle("2026-12-18")).not.toBe(promptForCycle("2026-12-19"));
+  it("contains at least 365 unique, Montreal-free, tagged prompts with majority 'any'", () => {
+    expect(PROMPT_POOL.length).toBeGreaterThanOrEqual(365);
+    expect(TAGGED_PROMPTS.length).toBe(PROMPT_POOL.length);
+    expect(new Set(PROMPT_POOL).size).toBe(PROMPT_POOL.length);
+
+    const anyCount = TAGGED_PROMPTS.filter((p) => p.tags.includes("any")).length;
+    expect(anyCount).toBeGreaterThan(TAGGED_PROMPTS.length / 2);
+    expect(anyCount).toBeGreaterThanOrEqual(365);
+
+    for (const entry of TAGGED_PROMPTS) {
+      expect(entry.text.trim().length).toBeGreaterThan(0);
+      expect(entry.text).not.toMatch(/montreal/i);
+      expect(entry.tags.length).toBeGreaterThan(0);
+    }
+
+    for (const rel of ["couple", "friends", "family", "roommates"] as const) {
+      expect(TAGGED_PROMPTS.filter((p) => p.tags.includes(rel)).length).toBeGreaterThanOrEqual(15);
+    }
   });
 
-  it("locks the partner's answer until the viewer answers", () => {
+  it("gives both people the same prompt per cycle and never repeats in 365 days", () => {
+    expect(promptForCycle("2026-12-18")).toBe(promptForCycle("2026-12-18"));
+    expect(promptForCycle("2026-12-18")).not.toBe(promptForCycle("2026-12-19"));
+
+    for (const rel of [undefined, ...RELATIONSHIP_TYPES] as const) {
+      const seen = new Set<string>();
+      for (let i = 0; i < 365; i += 1) {
+        seen.add(promptForCycle(addDays("2026-01-01", i), rel));
+      }
+      expect(seen.size, `relationshipType=${String(rel)}`).toBe(365);
+      expect(promptsForRelationship(rel).length).toBeGreaterThanOrEqual(365);
+    }
+  });
+
+  it("locks the other person's answer until the viewer answers", () => {
     const answers = { partner: { text: "Snow!", answeredAt: "2026-12-18T10:00:00Z" } };
     expect(visiblePromptAnswers(answers, "you")).toEqual({ mine: null, theirs: null, theirsLocked: true });
     const both = { ...answers, you: { text: "Sun!", answeredAt: "2026-12-18T11:00:00Z" } };

@@ -1,4 +1,4 @@
-/** The 6-month return countdown: phases, room props, and duck dialogue. */
+/** Flexible chapters and the return countdown: phases, room props, and duck dialogue. */
 
 import { MS_PER_DAY } from "./time";
 
@@ -12,6 +12,16 @@ export const COUNTDOWN_PHASES = [
 ] as const;
 export type CountdownPhase = (typeof COUNTDOWN_PHASES)[number];
 
+export const CHAPTER_TYPES = [
+  "countdown",
+  "open_ended",
+  "living_together",
+  "next_trip",
+] as const;
+export type ChapterType = (typeof CHAPTER_TYPES)[number];
+
+export type ChapterPhase = CountdownPhase | "evergreen";
+
 export type CountdownProp =
   | "wall_calendar"
   | "suitcase"
@@ -19,14 +29,28 @@ export type CountdownProp =
   | "halfway_banner"
   | "confetti";
 
-/** Souvenirs unlocked every 30 trip days, in order. */
+/** Souvenirs unlocked on countdown chapters, in order. */
 export const SOUVENIR_SCHEDULE = [
   { day: 30, itemKey: "souvenir_bagel" },
   { day: 60, itemKey: "souvenir_maple_leaf" },
-  { day: 90, itemKey: "souvenir_snow_globe" },
+  { day: 90, itemKey: "souvenir_golden_duck" },
   { day: 120, itemKey: "souvenir_metro_ticket" },
   { day: 150, itemKey: "souvenir_mini_poutine" },
+  { day: 180, itemKey: "souvenir_snow_globe" },
 ] as const;
+
+/** Milestone days for open-ended and living-together chapters. */
+export const EVERGREEN_SOUVENIR_SCHEDULE = [
+  { day: 30, itemKey: "souvenir_bagel" },
+  { day: 60, itemKey: "souvenir_maple_leaf" },
+  { day: 90, itemKey: "souvenir_golden_duck" },
+  { day: 120, itemKey: "souvenir_metro_ticket" },
+  { day: 150, itemKey: "souvenir_mini_poutine" },
+  { day: 180, itemKey: "souvenir_snow_globe" },
+  { day: 365, itemKey: "souvenir_year_keepsake" },
+] as const;
+
+export const EVERGREEN_MILESTONE_DAYS = [30, 60, 90, 120, 150, 180, 365] as const;
 
 export const HALFWAY_DAY = 90;
 /** How long the halfway celebration banner hangs in the room. */
@@ -34,7 +58,7 @@ export const HALFWAY_BANNER_DAYS = 7;
 
 export const DUCK_DIALOGUE: Readonly<Record<CountdownPhase, readonly string[]>> = {
   settling_in: [
-    "Brr! Montreal is chilly. Scarf on!",
+    "Fresh air out there! Scarf on!",
     "New routine, same us. Quack.",
     "I'm still learning where the snacks are.",
     "Every day here is a tiny adventure.",
@@ -65,7 +89,22 @@ export const DUCK_DIALOGUE: Readonly<Record<CountdownPhase, readonly string[]>> 
   reunion: [
     "You're together! Best day ever!",
     "Confetti time! We made it!",
-    "Six months of care. Look how big I got!",
+    "Every day of care adds up. Look how big I got!",
+  ],
+};
+
+export const EVERGREEN_DIALOGUE: Readonly<Record<"open_ended" | "living_together", readonly string[]>> = {
+  open_ended: [
+    "No rush, no countdown. Just us showing up today.",
+    "Our shelf is filling up with small memories.",
+    "Another quiet day turned into a cozy keepsake.",
+    "I saved you a warm spot by the window.",
+  ],
+  living_together: [
+    "Same roof, same kettle, still checking in. Quack!",
+    "Who's on snack duty tonight?",
+    "Home sounds better when we build it a day at a time.",
+    "Little rituals make the week feel softer.",
   ],
 };
 
@@ -87,6 +126,39 @@ export interface CountdownState {
   dialogue: string;
 }
 
+export interface ChapterStateInput {
+  now: Date;
+  chapterType: ChapterType;
+  title: string;
+  startDate: Date | string;
+  endDate?: Date | string | null;
+  dialogueSeed?: number;
+}
+
+export interface ChapterState {
+  chapterType: ChapterType;
+  title: string;
+  hasEndDate: boolean;
+  isEvergreen: boolean;
+  phase: ChapterPhase;
+  /** Null for evergreen chapters that have no end date. */
+  daysLeft: number | null;
+  /** Null for evergreen chapters that have no end date. */
+  msLeft: number | null;
+  /** Null for evergreen chapters that have no end date. */
+  totalDays: number | null;
+  /** 1-based chapter day. Keeps counting upward for evergreen chapters. */
+  tripDay: number;
+  daysElapsed: number;
+  /** Elapsed share of the chapter (or progress to the next milestone for evergreen), 0..100. */
+  progressPct: number;
+  props: CountdownProp[];
+  souvenirsUnlocked: string[];
+  halfwayReached: boolean;
+  nextMilestoneDay: number | null;
+  dialogue: string;
+}
+
 export function phaseForDaysLeft(daysLeft: number, msLeft: number): CountdownPhase {
   if (msLeft <= 0) return "reunion";
   if (msLeft <= MS_PER_DAY) return "final_24h";
@@ -96,11 +168,22 @@ export function phaseForDaysLeft(daysLeft: number, msLeft: number): CountdownPha
   return "settling_in";
 }
 
-/** Rotating line for a phase. `seed` can be a tap counter or the trip day. */
-export function getDuckDialogue(phase: CountdownPhase, seed = 0): string {
-  const lines = DUCK_DIALOGUE[phase];
+function pickLine(lines: readonly string[], seed: number): string {
   const index = ((Math.floor(seed) % lines.length) + lines.length) % lines.length;
   return lines[index] ?? lines[0] ?? "";
+}
+
+/** Rotating line for a countdown phase. `seed` can be a tap counter or the trip day. */
+export function getDuckDialogue(phase: CountdownPhase, seed = 0): string {
+  return pickLine(DUCK_DIALOGUE[phase], seed);
+}
+
+/** Rotating evergreen dialogue for open-ended and living-together chapters. */
+export function getEvergreenDialogue(
+  chapterType: "open_ended" | "living_together",
+  seed = 0,
+): string {
+  return pickLine(EVERGREEN_DIALOGUE[chapterType], seed);
 }
 
 function toDate(value: Date | string): Date {
@@ -157,5 +240,85 @@ export function getCountdownState(
     souvenirsUnlocked,
     halfwayReached,
     dialogue: getDuckDialogue(phase, options.dialogueSeed ?? tripDay),
+  };
+}
+
+/**
+ * Computes chapter progress for both timed chapters (`countdown`, `next_trip`
+ * with an `endDate`) and evergreen chapters (`open_ended`, `living_together`,
+ * or timed chapters missing an `endDate`).
+ *
+ * Evergreen chapters never hit a Day 0 dead-end and unlock milestone souvenirs
+ * at days 30, 60, 90, 120, 150, 180, and 365.
+ */
+export function getChapterState(input: ChapterStateInput): ChapterState {
+  const { now, chapterType, title, startDate, endDate, dialogueSeed } = input;
+  const isTimedType = chapterType === "countdown" || chapterType === "next_trip";
+  const hasEndDate = endDate !== null && endDate !== undefined;
+
+  if (isTimedType && hasEndDate) {
+    const countdown = getCountdownState(now, startDate, endDate, { dialogueSeed });
+    const nextMilestoneDay =
+      SOUVENIR_SCHEDULE.find((s) => s.day > countdown.daysElapsed)?.day ?? null;
+    return {
+      chapterType,
+      title,
+      hasEndDate: true,
+      isEvergreen: false,
+      ...countdown,
+      nextMilestoneDay,
+    };
+  }
+
+  const start = toDate(startDate).getTime();
+  const elapsedMs = Math.max(0, now.getTime() - start);
+  const daysElapsed = Math.floor(elapsedMs / MS_PER_DAY);
+  const tripDay = daysElapsed + 1;
+
+  const souvenirsUnlocked = EVERGREEN_SOUVENIR_SCHEDULE.filter(
+    (s) => daysElapsed >= s.day,
+  ).map((s) => s.itemKey);
+
+  let prevMilestoneDay = 0;
+  let nextMilestoneDay: number | null = null;
+  for (const milestone of EVERGREEN_MILESTONE_DAYS) {
+    if (daysElapsed >= milestone) {
+      prevMilestoneDay = milestone;
+    } else {
+      nextMilestoneDay = milestone;
+      break;
+    }
+  }
+
+  const progressPct =
+    nextMilestoneDay === null
+      ? 100
+      : Math.round(((daysElapsed - prevMilestoneDay) / (nextMilestoneDay - prevMilestoneDay)) * 1000) /
+        10;
+
+  const halfwayReached = daysElapsed >= HALFWAY_DAY;
+  const props: CountdownProp[] = [];
+  if (halfwayReached && daysElapsed < HALFWAY_DAY + HALFWAY_BANNER_DAYS) {
+    props.push("halfway_banner");
+  }
+
+  const dialogueKind = chapterType === "living_together" ? "living_together" : "open_ended";
+  return {
+    chapterType,
+    title,
+    hasEndDate: false,
+    isEvergreen: true,
+    phase: "evergreen",
+    daysLeft: null,
+    msLeft: null,
+    totalDays: null,
+    tripDay,
+    daysElapsed,
+    progressPct,
+    props,
+    souvenirsUnlocked,
+    halfwayReached,
+    nextMilestoneDay,
+    dialogue: getEvergreenDialogue(dialogueKind, dialogueSeed ?? tripDay),
   };
 }

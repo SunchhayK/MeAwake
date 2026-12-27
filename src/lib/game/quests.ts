@@ -1,16 +1,26 @@
 /** Daily and weekly quest catalog plus a pure progress updater. */
 
-import type { ActivityType } from "./progression";
+import type { ActivityType, BonusActivityType } from "./progression";
 import { startOfWeek, cycleDateToDayNumber, type CycleDate } from "./time";
 
 export type QuestScope = "daily" | "weekly";
-export type QuestKey = "full_bowl" | "drop_photo" | "pet_three_times" | "morning_note" | "weekly_moment";
+export type QuestKey =
+  | "full_bowl"
+  | "drop_photo"
+  | "pet_three_times"
+  | "morning_note"
+  | "share_treat"
+  | "host_feast"
+  | "send_gift"
+  | "weekly_moment";
 
-/** Something that happened in the room which may move quest progress. */
+export type QuestEventType = ActivityType | BonusActivityType;
+
+/** Something that happened in the house which may move quest progress. */
 export interface QuestEvent {
-  type: ActivityType;
+  type: QuestEventType;
   note?: string | null;
-  /** Distinct partners who have fed the pet this cycle, after this event. */
+  /** Distinct people who have fed the shared bowl this cycle, after this event. */
   partnersFed?: number;
 }
 
@@ -22,6 +32,8 @@ export interface QuestDefinition {
   target: number;
   expReward: number;
   starsReward: number;
+  /** Optional bonus pantry/social reward granted when the quest completes. */
+  bonusReward?: BonusActivityType;
   /** Always offered (the core Full Bowl quest) rather than rotated in. */
   core: boolean;
   /** New progress value after `event`, given the current progress. */
@@ -40,10 +52,11 @@ export const QUEST_CATALOG: Readonly<Record<QuestKey, QuestDefinition>> = {
     key: "full_bowl",
     scope: "daily",
     title: "Full Bowl",
-    description: "Both partners feed the pet today.",
+    description: "Both people feed the pet today.",
     target: 2,
     expReward: 40,
     starsReward: 10,
+    bonusReward: "treat",
     core: true,
     progressFor: (event, progress) =>
       event.partnersFed === undefined ? progress : Math.max(progress, event.partnersFed),
@@ -56,6 +69,7 @@ export const QUEST_CATALOG: Readonly<Record<QuestKey, QuestDefinition>> = {
     target: 1,
     expReward: 30,
     starsReward: 5,
+    bonusReward: "treat",
     core: false,
     progressFor: (event, progress) => (event.type === "photo" ? progress + 1 : progress),
   },
@@ -63,7 +77,7 @@ export const QUEST_CATALOG: Readonly<Record<QuestKey, QuestDefinition>> = {
     key: "pet_three_times",
     scope: "daily",
     title: "Pet your companion 3 times",
-    description: "Give your duck some head pats.",
+    description: "Give a companion some head pats.",
     target: 3,
     expReward: 10,
     starsReward: 3,
@@ -74,13 +88,49 @@ export const QUEST_CATALOG: Readonly<Record<QuestKey, QuestDefinition>> = {
     key: "morning_note",
     scope: "daily",
     title: "Leave a note",
-    description: `Leave a note of ${NOTE_MIN_WORDS}+ words for your partner.`,
+    description: `Leave a note of ${NOTE_MIN_WORDS}+ words for your housemate.`,
     target: 1,
     expReward: 20,
     starsReward: 5,
     core: false,
     progressFor: (event, progress) =>
       countWords(event.note) >= NOTE_MIN_WORDS ? progress + 1 : progress,
+  },
+  share_treat: {
+    key: "share_treat",
+    scope: "daily",
+    title: "Share a pantry treat",
+    description: "Give a treat to any companion in the house.",
+    target: 1,
+    expReward: 15,
+    starsReward: 4,
+    bonusReward: "treat",
+    core: false,
+    progressFor: (event, progress) => (event.type === "treat" ? progress + 1 : progress),
+  },
+  host_feast: {
+    key: "host_feast",
+    scope: "daily",
+    title: "Co-op Feast",
+    description: "Both people combine pantry treats for a shared picnic.",
+    target: 1,
+    expReward: 45,
+    starsReward: 15,
+    bonusReward: "feast",
+    core: false,
+    progressFor: (event, progress) => (event.type === "feast" ? progress + 1 : progress),
+  },
+  send_gift: {
+    key: "send_gift",
+    scope: "daily",
+    title: "Send a surprise gift",
+    description: "Tuck a small gift into the house mail for your housemate.",
+    target: 1,
+    expReward: 25,
+    starsReward: 8,
+    bonusReward: "gift",
+    core: false,
+    progressFor: (event, progress) => (event.type === "gift" ? progress + 1 : progress),
   },
   weekly_moment: {
     key: "weekly_moment",
@@ -90,6 +140,7 @@ export const QUEST_CATALOG: Readonly<Record<QuestKey, QuestDefinition>> = {
     target: 1,
     expReward: 100,
     starsReward: 30,
+    bonusReward: "treat",
     core: true,
     progressFor: (event, progress) => (event.type === "moment" ? progress + 1 : progress),
   },
@@ -103,7 +154,7 @@ export const ROTATING_DAILY_QUESTS: readonly QuestKey[] = (
 
 /**
  * Quests active for a cycle: Full Bowl plus 1 or 2 rotating dailies picked
- * deterministically from the date, so both partners see the same set.
+ * deterministically from the date, so both people see the same set.
  */
 export function pickDailyQuestKeys(cycleDate: CycleDate): QuestKey[] {
   const day = cycleDateToDayNumber(cycleDate);
@@ -166,7 +217,7 @@ export interface QuestUpdate<T extends QuestProgressState> {
   quest: T;
   changed: boolean;
   justCompleted: boolean;
-  reward: { exp: number; stars: number };
+  reward: { exp: number; stars: number; bonus?: BonusActivityType };
 }
 
 /** Applies one event to one quest. Completed quests never change or pay twice. */
@@ -187,11 +238,18 @@ export function updateQuestProgress<T extends QuestProgressState>(
   }
 
   const justCompleted = progress >= quest.target;
+  const reward = justCompleted
+    ? {
+        exp: quest.expReward,
+        stars: quest.starsReward,
+        ...(def.bonusReward ? { bonus: def.bonusReward } : {}),
+      }
+    : none;
   return {
     quest: { ...quest, progress, completedAt: justCompleted ? now : null },
     changed: true,
     justCompleted,
-    reward: justCompleted ? { exp: quest.expReward, stars: quest.starsReward } : none,
+    reward,
   };
 }
 
@@ -200,10 +258,14 @@ export function applyQuestEvent<T extends QuestProgressState>(
   quests: readonly T[],
   event: QuestEvent,
   now: Date = new Date(),
-): { quests: T[]; completed: T[]; reward: { exp: number; stars: number } } {
+): { quests: T[]; completed: T[]; reward: { exp: number; stars: number; bonuses: BonusActivityType[] } } {
   const updated: T[] = [];
   const completed: T[] = [];
-  const reward = { exp: 0, stars: 0 };
+  const reward: { exp: number; stars: number; bonuses: BonusActivityType[] } = {
+    exp: 0,
+    stars: 0,
+    bonuses: [],
+  };
   for (const quest of quests) {
     const result = updateQuestProgress(quest, event, now);
     updated.push(result.quest);
@@ -211,6 +273,7 @@ export function applyQuestEvent<T extends QuestProgressState>(
       completed.push(result.quest);
       reward.exp += result.reward.exp;
       reward.stars += result.reward.stars;
+      if (result.reward.bonus) reward.bonuses.push(result.reward.bonus);
     }
   }
   return { quests: updated, completed, reward };
