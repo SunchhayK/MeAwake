@@ -1345,12 +1345,11 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     const inviteToken = creatorAfterLeave.pendingInvite?.token;
     expect(inviteToken).toBeTruthy();
 
-    // Pat's old check-in keeps Pat's name and partnerSlug even from creator's view.
+    // Pat's old check-in keeps Pat's name and partnerSlug in history, not as a live speech bubble.
     const patActivityForCreator = creatorAfterLeave.recentActivities.find((a) => a.note === "Pat check-in note");
     expect(patActivityForCreator?.partnerName).toBe("Pat");
     expect(patActivityForCreator?.partnerSlug).toBe("partner");
-    expect(creatorAfterLeave.latestPartnerNote?.partnerName).toBe("Pat");
-    expect(creatorAfterLeave.latestPartnerNote?.partnerSlug).toBe("partner");
+    expect(creatorAfterLeave.latestPartnerNote).toBeNull();
 
     // Newbie joins via the fresh invite link.
     const newbieJoined = await onboarding.joinInvite(
@@ -1402,5 +1401,90 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     const clearedTreat = newbieState.pantryTreats.find((t) => t.id === treat!.id);
     expect(clearedTreat?.savedForSlug).toBeNull();
     expect(clearedTreat?.note).toBeNull();
+    // 5) Newbie does not inherit Pat's departed check-in note as a live speech bubble.
+    expect(newbieState.latestPartnerNote).toBeNull();
+  });
+
+  it("R3 P2: departed partner check-in does not count as creator's fedToday or fill the bowl for a new partner", async () => {
+    const created = await onboarding.createOnboarding(
+      parseOnboardingBody({
+        name: "Alex",
+        cityLabel: "Toronto",
+        timezone: "America/Toronto",
+        avatarKey: "beanie",
+        passcode: "duck1234",
+        partnerName: "Pat",
+        partnerCityLabel: "Vancouver",
+        houseName: "Fresh Bowl House",
+        chapterType: "open_ended",
+        tripStartDate: "2026-12-01",
+        returnDate: null,
+        soloStart: true,
+      }),
+    );
+    const patJoined = await onboarding.joinInvite(
+      created.inviteToken,
+      parseJoinInviteBody({
+        name: "Pat",
+        cityLabel: "Vancouver",
+        timezone: "America/Vancouver",
+        avatarKey: "lily",
+        passcode: "patpass1",
+      }),
+    );
+
+    const now = new Date("2026-12-27T17:00:00Z");
+
+    // Partner checks in, then leaves the house.
+    await room.logActivity(
+      patJoined.partner.id,
+      { type: "checkin", awakeStatus: "awake", mood: "cozy", note: "Pat morning check-in", photoDataUrl: null },
+      now,
+    );
+    await room.deleteHouseAccount(patJoined.partner.id, { passcode: "patpass1", action: "leave" }, now);
+
+    const creatorAfterLeave = await room.buildRoomState(created.partner.id, now);
+    expect(creatorAfterLeave.currentPartner.fedToday).toBe(false);
+    expect(creatorAfterLeave.partners.you.fedToday).toBe(false);
+    expect(creatorAfterLeave.partners.partner.fedToday).toBe(false);
+    expect(creatorAfterLeave.bowl.state).toBe("empty");
+    expect(creatorAfterLeave.latestPartnerNote).toBeNull();
+    expect(creatorAfterLeave.recentActivities.some((a) => a.note === "Pat morning check-in" && a.partnerName === "Pat")).toBe(true);
+    expect((await room.getPartnerSummary(created.partner, now)).fedToday).toBe(false);
+
+    // A new partner joins and checks in; bowl must be half (1/2), not full.
+    const samJoined = await onboarding.joinInvite(
+      creatorAfterLeave.pendingInvite!.token,
+      parseJoinInviteBody({
+        name: "Sam",
+        cityLabel: "Ottawa",
+        timezone: "America/Toronto",
+        avatarKey: "sprout",
+        passcode: "sampass1",
+      }),
+      now,
+    );
+    await room.logActivity(
+      samJoined.partner.id,
+      { type: "checkin", awakeStatus: "awake", mood: "happy", note: "Sam checking in", photoDataUrl: null },
+      now,
+    );
+
+    const creatorAfterSam = await room.buildRoomState(created.partner.id, now);
+    expect(creatorAfterSam.currentPartner.fedToday).toBe(false);
+    expect(creatorAfterSam.partners.you.fedToday).toBe(false);
+    expect(creatorAfterSam.partners.partner.fedToday).toBe(true);
+    expect(creatorAfterSam.bowl.state).toBe("half");
+
+    // Once the creator checks in as well, the bowl reaches full (2/2).
+    await room.logActivity(
+      created.partner.id,
+      { type: "checkin", awakeStatus: "awake", mood: "happy", note: "Alex checking in", photoDataUrl: null },
+      now,
+    );
+
+    const creatorAfterAlex = await room.buildRoomState(created.partner.id, now);
+    expect(creatorAfterAlex.currentPartner.fedToday).toBe(true);
+    expect(creatorAfterAlex.bowl.state).toBe("full");
   });
 });

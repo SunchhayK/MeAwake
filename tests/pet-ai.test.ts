@@ -14,6 +14,7 @@ import {
   POIS,
   ROOM_FLOORS,
   ROOM_ZOOMIES_LOOP,
+  RUN_SPEED,
   chooseNextRoomBehavior,
   createInitialDuckState,
   floorForY,
@@ -40,6 +41,7 @@ import {
   pickPairScene,
   planCrossWingTransfer,
   planRoomTransfer,
+  retargetRoomTransfer,
   speciesProfile,
   steerTowardDraggedTreat,
 } from "@/components/pet-ai";
@@ -249,6 +251,210 @@ describe("cross-wing doorway transfer planning", () => {
     const climb = planRoomTransfer(start, "courtyard", "kitchen", KITCHEN_POIS.hearth);
     expect(climb.crossesWing).toBe(false);
     expect(climb.legs[0]?.motion.isClimbing).toBe(true);
+  });
+
+  it("retargets cross-wing living->kitchen toss before climbing without stranding in living", () => {
+    const start = createInitialDuckState(POIS.rug);
+    const firstDest = KITCHEN_POIS.hearth;
+    const secondDest = KITCHEN_POIS.counter;
+    let plan = planRoomTransfer(start, "living", "kitchen", firstDest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "left",
+    });
+
+    // Advance 0.5s while still walking across 1F Living before starting the climb.
+    let activeRoom: RoomId = "living";
+    let motion = plan.legs[0]!.motion;
+    for (let i = 0; i < 10; i++) {
+      const res = advanceRoomTransfer(plan, 0.05);
+      plan = res.plan;
+      activeRoom = res.activeRoom;
+      motion = res.motion;
+    }
+    expect(activeRoom).toBe("living");
+    // planFloorTransfer sets isClimbing immediately while heading to the stairs,
+    // so verify the pet is still walking across 1F Living before entering the staircase.
+    expect(isPointInRoomFloor(motion.pos, "living")).toBe(true);
+    expect(isInStairAlcove(motion.pos, motion.isClimbing, "cottage")).toBe(false);
+    expect(motion.pos.y).toBeGreaterThan(76);
+
+    let retargeted = retargetRoomTransfer(plan, motion, activeRoom, "kitchen", secondDest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "right",
+    });
+    expect(retargeted.crossesWing).toBe(true);
+    expect(retargeted.legs).toHaveLength(2);
+    expect(retargeted.legs[0]?.room).toBe("living");
+    expect(retargeted.legs[0]?.wing).toBe("cottage");
+    expect(retargeted.legs[0]?.motion).toEqual(motion);
+
+    let crossed = false;
+    let arrived = false;
+    for (let i = 0; i < 800; i++) {
+      const res = advanceRoomTransfer(retargeted, 0.05);
+      retargeted = res.plan;
+      if (res.crossedPortal) crossed = true;
+      if (res.arrived) {
+        arrived = true;
+        expect(res.activeRoom).toBe("kitchen");
+        expect(res.motion.pos.x).toBeCloseTo(secondDest.x, 1);
+        expect(res.motion.pos.y).toBeCloseTo(secondDest.y, 1);
+        expect(res.motion.activity).toBe("eating");
+        expect(res.motion.facing).toBe("right");
+        break;
+      }
+    }
+    expect(crossed).toBe(true);
+    expect(arrived).toBe(true);
+  });
+
+  it("retargets cross-wing living->kitchen toss mid-climb while preserving stair waypoints", () => {
+    const start = createInitialDuckState(POIS.rug);
+    const firstDest = KITCHEN_POIS.hearth;
+    const secondDest = KITCHEN_POIS.counter;
+    let plan = planRoomTransfer(start, "living", "kitchen", firstDest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "left",
+    });
+
+    // Advance ~2s (or until clearly mid-climb on Living->Loft stairs).
+    let activeRoom: RoomId = "living";
+    let motion = plan.legs[0]!.motion;
+    for (let i = 0; i < 60; i++) {
+      const res = advanceRoomTransfer(plan, 0.05);
+      plan = res.plan;
+      activeRoom = res.activeRoom;
+      motion = res.motion;
+      if (i >= 35 && motion.isClimbing && motion.pos.y < 76 && motion.pos.y > 60) break;
+    }
+    expect(motion.isClimbing).toBe(true);
+    const climbStepsBefore = motion.queue.filter((wp) => wp.isClimbStep);
+    expect(climbStepsBefore.length).toBeGreaterThan(0);
+
+    let retargeted = retargetRoomTransfer(plan, motion, activeRoom, "kitchen", secondDest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "right",
+    });
+    expect(retargeted.legs).toHaveLength(2);
+    expect(retargeted.legs[0]?.room).toBe("living");
+    expect(retargeted.legs[0]?.motion.queue.filter((wp) => wp.isClimbStep)).toEqual(climbStepsBefore);
+
+    let crossed = false;
+    let arrived = false;
+    for (let i = 0; i < 800; i++) {
+      const res = advanceRoomTransfer(retargeted, 0.05);
+      retargeted = res.plan;
+      if (res.crossedPortal) crossed = true;
+      if (res.arrived) {
+        arrived = true;
+        expect(res.activeRoom).toBe("kitchen");
+        expect(res.motion.pos.x).toBeCloseTo(secondDest.x, 1);
+        expect(res.motion.pos.y).toBeCloseTo(secondDest.y, 1);
+        expect(res.motion.activity).toBe("eating");
+        expect(res.motion.facing).toBe("right");
+        break;
+      }
+    }
+    expect(crossed).toBe(true);
+    expect(arrived).toBe(true);
+  });
+
+  it("retargets same-wing living->loft toss mid-climb via replanDuringClimb", () => {
+    const start = createInitialDuckState(POIS.rug);
+    const firstDest = { x: 40.0, y: 58.6 };
+    const secondDest = { x: 58.0, y: 59.0 };
+    let plan = planRoomTransfer(start, "living", "loft", firstDest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "left",
+    });
+
+    let activeRoom: RoomId = "living";
+    let motion = plan.legs[0]!.motion;
+    for (let i = 0; i < 60; i++) {
+      const res = advanceRoomTransfer(plan, 0.05);
+      plan = res.plan;
+      activeRoom = res.activeRoom;
+      motion = res.motion;
+      if (motion.isClimbing && motion.pos.y < 76 && motion.pos.y > 60) break;
+    }
+    expect(motion.isClimbing).toBe(true);
+    const climbStepsBefore = motion.queue.filter((wp) => wp.isClimbStep);
+    expect(climbStepsBefore.length).toBeGreaterThan(0);
+
+    let retargeted = retargetRoomTransfer(plan, motion, activeRoom, "loft", secondDest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "right",
+    });
+    expect(retargeted.crossesWing).toBe(false);
+    expect(retargeted.legs).toHaveLength(1);
+    expect(retargeted.legs[0]?.motion.isClimbing).toBe(true);
+    expect(retargeted.legs[0]?.motion.queue.filter((wp) => wp.isClimbStep)).toEqual(climbStepsBefore);
+
+    let arrived = false;
+    for (let i = 0; i < 600; i++) {
+      const res = advanceRoomTransfer(retargeted, 0.05);
+      retargeted = res.plan;
+      if (res.arrived) {
+        arrived = true;
+        expect(res.activeRoom).toBe("loft");
+        expect(res.motion.pos.x).toBeCloseTo(secondDest.x, 1);
+        expect(res.motion.pos.y).toBeCloseTo(secondDest.y, 1);
+        expect(res.motion.activity).toBe("eating");
+        expect(res.motion.facing).toBe("right");
+        break;
+      }
+    }
+    expect(arrived).toBe(true);
+  });
+
+  it("rebuilds a stair-safe cross-wing plan when existingPlan is undefined mid-climb", () => {
+    const start = createInitialDuckState(POIS.rug);
+    let climbing = planFloorTransfer(start, "living", "loft", { x: 46.5, y: 58.6 }, { speed: RUN_SPEED });
+    for (let i = 0; i < 80; i++) {
+      climbing = stepDuckMovement(climbing, 0.05).state;
+      if (climbing.isClimbing && climbing.pos.y < 69) break;
+    }
+    expect(climbing.isClimbing).toBe(true);
+    // At y < 69, floorForY(y, "cottage") === "loft" === bridgeFromRoom for "kitchen",
+    // exercising planCrossWingTransfer's mid-climb branch.
+    expect(floorForY(climbing.pos.y, "cottage")).toBe("loft");
+    const climbStepsBefore = climbing.queue.filter((wp) => wp.isClimbStep);
+    expect(climbStepsBefore.length).toBeGreaterThan(0);
+
+    const dest = KITCHEN_POIS.counter;
+    let fallbackPlan = retargetRoomTransfer(undefined, climbing, "living", "kitchen", dest, {
+      speed: RUN_SPEED,
+      onArrive: "eating",
+      arriveFacing: "right",
+    });
+    expect(fallbackPlan.crossesWing).toBe(true);
+    expect(fallbackPlan.legs).toHaveLength(2);
+    expect(fallbackPlan.legs[0]?.motion.isClimbing).toBe(true);
+    expect(fallbackPlan.legs[0]?.motion.queue.filter((wp) => wp.isClimbStep)).toEqual(climbStepsBefore);
+
+    let crossed = false;
+    let arrived = false;
+    for (let i = 0; i < 800; i++) {
+      const res = advanceRoomTransfer(fallbackPlan, 0.05);
+      fallbackPlan = res.plan;
+      if (res.crossedPortal) crossed = true;
+      if (res.arrived) {
+        arrived = true;
+        expect(res.activeRoom).toBe("kitchen");
+        expect(res.motion.pos.x).toBeCloseTo(dest.x, 1);
+        expect(res.motion.pos.y).toBeCloseTo(dest.y, 1);
+        expect(res.motion.activity).toBe("eating");
+        break;
+      }
+    }
+    expect(crossed).toBe(true);
+    expect(arrived).toBe(true);
   });
 });
 

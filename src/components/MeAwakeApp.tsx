@@ -720,7 +720,7 @@ export function MeAwakeApp() {
       <PixelStyles />
       <div
         className={`relative mx-auto flex h-[100dvh] w-full flex-col overflow-hidden bg-[#EEF6EB] text-ink transition-[max-width] duration-200 sm:h-[min(860px,calc(100dvh-3rem))] lg:h-[min(900px,calc(100dvh-1.5rem))] sm:rounded-[22px] sm:border-2 sm:border-ink sm:shadow-[0_5px_0_var(--color-ink)] ${
-          sideBySide ? "max-w-[880px]" : "max-w-[430px]"
+          sideBySide ? "max-w-[min(860px,calc((min(900px,100dvh-1.5rem)-20px)*0.92))]" : "max-w-[430px]"
         }`}
       >
         {!room ? (
@@ -734,7 +734,7 @@ export function MeAwakeApp() {
               className="mw-scroll-none relative h-full w-full overflow-y-auto overscroll-contain bg-[#EEF6EB]"
             >
               <div
-                className={`flex min-h-full w-full flex-col ${room.pendingInvite ? "pt-[48px]" : ""} ${showWarmEggCard ? "pb-[132px]" : "pb-4"}`}
+                className={`flex min-h-full w-full flex-col ${room.pendingInvite ? "pt-[48px]" : ""} ${showWarmEggCard ? "pb-[132px]" : sideBySide ? "pb-1" : "pb-4"}`}
               >
                 <div className="my-auto w-full shrink-0">
                   <IsometricRoomStage
