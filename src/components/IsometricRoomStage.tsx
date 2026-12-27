@@ -95,6 +95,7 @@ import {
   nextPairSceneDelayMs,
   pickPairScene,
   planRoomTransfer,
+  retargetRoomTransfer,
   speciesProfile,
   steerTowardDraggedTreat,
   type RoomTransferPlan,
@@ -952,6 +953,7 @@ export function IsometricRoomStage({
   const eatTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const munchIntervalsRef = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
   const treatEatTargetRef = useRef<Map<string, { pos: Point; treatId?: string | null; label?: string }>>(new Map());
+  const feedingTreatIdsRef = useRef<Set<string>>(new Set());
   const splashIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const nextPairSceneAtRef = useRef<number>(Date.now() + PAIR_SCENE_INTERVAL_MIN_MS);
   const lastSepAtRef = useRef<number>(0);
@@ -1640,22 +1642,28 @@ export function IsometricRoomStage({
       // If a real pantry treat was tossed, persist feeding via POST /api/pets/treat!
       if (info?.treatId) {
         const treatId = info.treatId;
-        apiRequest<MutationResponse>("/api/pets/treat", "POST", {
-          action: "feed",
-          petId,
-          treatId,
-        })
-          .then((res) => {
-            onMutation?.(res);
-            onCancelArmedTreat?.();
-            if (res.feedback.favoriteDiscovered) {
-              playGiftChime();
-              sayLocal(`★ Favorite treat discovered! ${pet ? petLabel(pet) : "Your pet"} loves it!`);
-            }
+        if (!feedingTreatIdsRef.current.has(treatId)) {
+          feedingTreatIdsRef.current.add(treatId);
+          apiRequest<MutationResponse>("/api/pets/treat", "POST", {
+            action: "feed",
+            petId,
+            treatId,
           })
-          .catch((e) => {
-            if (!onAuthError?.(e)) onNotify(errorMessage(e));
-          });
+            .then((res) => {
+              onMutation?.(res);
+              onCancelArmedTreat?.();
+              if (res.feedback.favoriteDiscovered) {
+                playGiftChime();
+                sayLocal(`★ Favorite treat discovered! ${pet ? petLabel(pet) : "Your pet"} loves it!`);
+              }
+            })
+            .catch((e) => {
+              if (!onAuthError?.(e)) onNotify(errorMessage(e));
+            })
+            .finally(() => {
+              feedingTreatIdsRef.current.delete(treatId);
+            });
+        }
       }
 
       munchIntervalsRef.current.set(
@@ -2595,21 +2603,57 @@ export function IsometricRoomStage({
       );
       if ((petRoomsRef.current.get(eater.id) ?? eater.room) !== floorId) {
         const intent = buildTreatMoveIntent(landing, treatId, 50);
+        if (
+          pendingArrivalRef.current?.petId === eater.id &&
+          pendingArrivalRef.current?.room === floorId &&
+          serverPetRoomsRef.current.get(eater.id) !== floorId
+        ) {
+          pendingArrivalRef.current = { petId: eater.id, room: floorId, intent };
+          return;
+        }
         if (serverPetRoomsRef.current.get(eater.id) === floorId) {
-          commandPetWalk(
-            eater.id,
+          stopEating(eater.id, true);
+          treatEatTargetRef.current.set(eater.id, { pos: intent.treatPos!, treatId: intent.treatId ?? null });
+          if (reducedRef.current) {
+            const jumped: DuckMotionState = {
+              ...createInitialDuckState(intent.point),
+              facing: intent.arriveFacing ?? "left",
+              activity: intent.arriveActivity ?? "eating",
+              targetPoi: null,
+              inBed: false,
+              inPond: false,
+            };
+            transferPlansRef.current.delete(eater.id);
+            motionsRef.current.set(eater.id, jumped);
+            petRoomsRef.current.set(eater.id, floorId);
+            commitPetUi(eater.id, jumped, floorId);
+            startEatingChoreography(eater.id, wingForRoom(floorId), true);
+            return;
+          }
+          const curRoom = petRoomsRef.current.get(eater.id) ?? eater.room;
+          const curMotion = motionsRef.current.get(eater.id) ?? createInitialDuckState(roomHomePoint(curRoom));
+          const nextPlan = retargetRoomTransfer(
+            transferPlansRef.current.get(eater.id),
+            curMotion,
+            curRoom,
+            floorId,
             intent.point,
             {
-              room: floorId,
               speed: RUN_SPEED,
-              onArrive: intent.arriveActivity,
+              onArrive: intent.arriveActivity ?? "eating",
               arriveFacing: intent.arriveFacing,
               targetPoi: null,
-              treatPos: intent.treatPos,
-              treatId: intent.treatId,
+              hasSuitcase: showSuitcaseRef.current,
+              extraObstaclesByRoom: obstaclesByRoomRef.current,
             },
-            true,
           );
+          const firstLeg = nextPlan.legs[0]!;
+          transferPlansRef.current.set(eater.id, nextPlan);
+          motionsRef.current.set(eater.id, firstLeg.motion);
+          petRoomsRef.current.set(eater.id, firstLeg.room);
+          walkCommandedRef.current.set(eater.id, true);
+          commitPetUi(eater.id, firstLeg.motion, firstLeg.room);
+          schedulePetRoam(eater.id, 6500, 10500);
           return;
         }
         requestMovePet(eater.id, floorId, intent);
@@ -2630,7 +2674,7 @@ export function IsometricRoomStage({
         true,
       );
     },
-    [commandPetWalk, pantryTreats, requestMovePet, sayLocal, selectedPet],
+    [commandPetWalk, commitPetUi, pantryTreats, requestMovePet, sayLocal, schedulePetRoam, selectedPet, startEatingChoreography, stopEating],
   );
 
   const handlePetSimpleTap = useCallback(
@@ -3050,6 +3094,49 @@ export function IsometricRoomStage({
 
     const curPetRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
     if (floorId !== curPetRoom) {
+      if (serverPetRoomsRef.current.get(selectedPet.id) === floorId) {
+        stopEating(selectedPet.id);
+        playFootstep();
+        if (reducedRef.current) {
+          const jumped: DuckMotionState = {
+            ...createInitialDuckState(clamped),
+            facing: "left",
+            activity: "idle",
+            targetPoi: null,
+            inBed: false,
+            inPond: false,
+          };
+          transferPlansRef.current.delete(selectedPet.id);
+          motionsRef.current.set(selectedPet.id, jumped);
+          petRoomsRef.current.set(selectedPet.id, floorId);
+          commitPetUi(selectedPet.id, jumped, floorId);
+          schedulePetRoam(selectedPet.id, 6500, 10500);
+          return;
+        }
+        const curMotion = motionsRef.current.get(selectedPet.id) ?? createInitialDuckState(roomHomePoint(curPetRoom));
+        const nextPlan = retargetRoomTransfer(
+          transferPlansRef.current.get(selectedPet.id),
+          curMotion,
+          curPetRoom,
+          floorId,
+          clamped,
+          {
+            speed: speciesProfile(selectedPet.species, selectedPet.temperament).walkSpeed + 4,
+            onArrive: "idle",
+            targetPoi: null,
+            hasSuitcase: showSuitcaseRef.current,
+            extraObstaclesByRoom: obstaclesByRoomRef.current,
+          },
+        );
+        const firstLeg = nextPlan.legs[0]!;
+        transferPlansRef.current.set(selectedPet.id, nextPlan);
+        motionsRef.current.set(selectedPet.id, firstLeg.motion);
+        petRoomsRef.current.set(selectedPet.id, firstLeg.room);
+        walkCommandedRef.current.set(selectedPet.id, true);
+        commitPetUi(selectedPet.id, firstLeg.motion, firstLeg.room);
+        schedulePetRoam(selectedPet.id, 6500, 10500);
+        return;
+      }
       requestMovePet(selectedPet.id, floorId, { kind: "walk", point: clamped, arriveActivity: "idle", targetPoi: null });
       return;
     }
@@ -4751,7 +4838,7 @@ export function IsometricRoomStage({
         {/* West Wing Placed Decor */}
         {furnitureByWing.cottage.map(({ item, room: fRoom, slotId, kind }) => {
           const anchor = decorItemAnchor(fRoom, slotId, item.itemKey);
-          const zIndex = kind === "rug" ? 420 : kind === "wall" ? depthZ(anchor.bottom) - 20 : kind === "pond" ? 354 : depthZ(anchor.bottom);
+          const zIndex = kind === "rug" ? (fRoom === "observatory" || fRoom === "garden" ? 260 : 420) : kind === "wall" ? depthZ(anchor.bottom) - 20 : kind === "pond" ? 354 : depthZ(anchor.bottom);
           return (
             <DecorItemView
               key={`${fRoom}:${slotId}:${item.id}`}
@@ -5123,7 +5210,7 @@ export function IsometricRoomStage({
         {/* East Wing Placed Decor */}
         {furnitureByWing.annex.map(({ item, room: fRoom, slotId, kind }) => {
           const anchor = decorItemAnchor(fRoom, slotId, item.itemKey);
-          const zIndex = kind === "rug" ? 420 : kind === "wall" ? depthZ(anchor.bottom) - 20 : depthZ(anchor.bottom);
+          const zIndex = kind === "rug" ? (fRoom === "observatory" || fRoom === "garden" ? 260 : 420) : kind === "wall" ? depthZ(anchor.bottom) - 20 : depthZ(anchor.bottom);
           return (
             <DecorItemView
               key={`${fRoom}:${slotId}:${item.id}`}

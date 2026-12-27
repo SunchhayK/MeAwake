@@ -13,6 +13,7 @@ import {
   chooseNextRoomBehavior,
   clampToRoomFloor,
   createInitialDuckState,
+  floorForY,
   getActiveObstacles,
   planFloorTransfer,
   planWalkTo,
@@ -233,7 +234,7 @@ export function planCrossWingTransfer(
   const portal = CROSS_WING_PORTALS[bridgeFromRoom];
 
   const leg1Motion =
-    fromRoom === bridgeFromRoom
+    fromRoom === bridgeFromRoom && !state.isClimbing
       ? planWalkTo(state, portal.exit, {
           room: fromRoom,
           speed: opts.speed,
@@ -341,6 +342,94 @@ export function planRoomTransfer(
   };
 }
 
+/**
+ * Retargets an in-flight or missing transfer toward `finalTarget` inside `targetRoom`
+ * without losing origin-wing position, active climb waypoints, or the doorway crossing.
+ */
+export function retargetRoomTransfer(
+  existingPlan: RoomTransferPlan | undefined,
+  curMotion: DuckMotionState,
+  curRoom: RoomId,
+  targetRoom: RoomId,
+  finalTarget: Point,
+  opts: FloorTransferOptions = {},
+): RoomTransferPlan {
+  if (existingPlan && existingPlan.toRoom === targetRoom && existingPlan.legs.length >= 2) {
+    const keptLegs = existingPlan.legs.slice(0, -1);
+    const prevLeg = keptLegs[keptLegs.length - 1]!;
+    const updatedFirstLeg: RoomTransferLeg = { ...keptLegs[0]!, motion: curMotion };
+    const prefixLegs =
+      keptLegs.length === 1 ? [updatedFirstLeg] : [updatedFirstLeg, ...keptLegs.slice(1)];
+
+    const entryPoint = prevLeg.portalEntry ?? CROSS_WING_PORTALS[prevLeg.room].entry;
+    const finalStart = createInitialDuckState(entryPoint);
+    finalStart.facing = wingForRoom(targetRoom) === "annex" ? "right" : "left";
+
+    const finalMotion = planWalkTo(finalStart, finalTarget, {
+      room: targetRoom,
+      speed: opts.speed,
+      onArrive: opts.onArrive ?? "idle",
+      arriveFacing: opts.arriveFacing ?? null,
+      targetPoi: opts.targetPoi ?? null,
+      intoBed: opts.intoBed,
+      intoPond: opts.intoPond,
+      hasSuitcase: targetRoom === "living" && opts.hasSuitcase,
+      extraObstacles: opts.extraObstaclesByRoom?.[targetRoom],
+    });
+
+    return {
+      ...existingPlan,
+      legs: [
+        ...prefixLegs,
+        {
+          room: targetRoom,
+          wing: wingForRoom(targetRoom),
+          motion: finalMotion,
+          portalToRoom: null,
+          portalEntry: null,
+        },
+      ],
+    };
+  }
+
+  if (existingPlan && existingPlan.toRoom === targetRoom && existingPlan.legs.length === 1) {
+    const motion =
+      curMotion.isClimbing || curRoom !== targetRoom
+        ? planFloorTransfer(curMotion, curRoom, targetRoom, finalTarget, opts)
+        : planWalkTo(curMotion, finalTarget, {
+            room: targetRoom,
+            speed: opts.speed,
+            onArrive: opts.onArrive,
+            arriveFacing: opts.arriveFacing,
+            targetPoi: opts.targetPoi,
+            intoBed: opts.intoBed,
+            intoPond: opts.intoPond,
+            hasSuitcase: targetRoom === "living" && opts.hasSuitcase,
+            extraObstacles: opts.extraObstaclesByRoom?.[targetRoom],
+          });
+
+    return {
+      fromRoom: curRoom,
+      toRoom: targetRoom,
+      crossesWing: false,
+      legs: [
+        {
+          room: existingPlan.legs[0]!.room,
+          wing: wingForRoom(targetRoom),
+          motion,
+          portalToRoom: null,
+          portalEntry: null,
+        },
+      ],
+    };
+  }
+
+  const startFloor = curMotion.isClimbing
+    ? floorForY(curMotion.pos.y, wingForRoom(curRoom))
+    : curRoom;
+  return planRoomTransfer(curMotion, startFloor, targetRoom, finalTarget, opts);
+}
+
 export interface TransferStepResult {
   plan: RoomTransferPlan;
   activeRoom: RoomId;
@@ -381,11 +470,13 @@ export function advanceRoomTransfer(
     };
   }
 
-  const updatedLeg: RoomTransferLeg = { ...activeLeg, motion: step.state };
+  const activeRoom =
+    plan.legs.length === 1 && !step.state.isClimbing ? plan.toRoom : activeLeg.room;
+  const updatedLeg: RoomTransferLeg = { ...activeLeg, room: activeRoom, motion: step.state };
   const nextLegs = [updatedLeg, ...plan.legs.slice(1)];
   return {
     plan: { ...plan, legs: nextLegs },
-    activeRoom: step.state.climbingToRoom && !step.state.isClimbing ? plan.toRoom : updatedLeg.room,
+    activeRoom,
     activeWing: updatedLeg.wing,
     motion: step.state,
     crossedPortal: false,

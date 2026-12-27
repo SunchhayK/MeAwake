@@ -397,6 +397,7 @@ async function loadRecentFedCycles(
       and(
         eq(activities.houseId, houseId),
         inArray(activities.type, [...FEEDING_ACTIVITY_TYPES]),
+        isNull(activities.authorName),
       ),
     )
     .groupBy(activities.partnerId, activities.localCycleDate)
@@ -689,6 +690,7 @@ export async function getPartnerSummary(member: HouseMember, now: Date = new Dat
         eq(activities.partnerId, member.id),
         eq(activities.localCycleDate, cycle),
         inArray(activities.type, [...FEEDING_ACTIVITY_TYPES]),
+        isNull(activities.authorName),
       ),
     );
   return toPartnerSummary(member, (row?.n ?? 0) > 0);
@@ -911,6 +913,7 @@ export async function buildRoomState(
           inArray(activities.type, ["checkin", "photo", "moment", "gift"]),
           isNotNull(activities.note),
           sql`length(trim(${activities.note})) > 0`,
+          isNull(activities.authorName),
         ),
       )
       .orderBy(desc(activities.createdAt))
@@ -1397,6 +1400,7 @@ async function recordActivity(tx: Tx, input: RecordActivityInput): Promise<Actio
         eq(activities.localCycleDate, localCycle),
         eq(activities.type, type),
         gt(activities.starsEarned, 0),
+        isNull(activities.authorName),
       ),
     );
   const reward = getActivityReward(type, rewardedRow?.n ?? 0);
@@ -2349,6 +2353,7 @@ export async function handleTreatAction(
           eq(activities.localCycleDate, localCycle),
           eq(activities.type, "treat"),
           gt(activities.starsEarned, 0),
+          isNull(activities.authorName),
         ),
       );
 
