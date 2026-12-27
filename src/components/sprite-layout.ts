@@ -92,10 +92,10 @@ export const SUITCASE_ANCHOR: FloorAnchor = { x: 29.37, bottom: 84.38, size: 8.8
 
 /** Four spots along the 1F left-wall wooden shelf. */
 export const SHELF_ANCHORS: readonly FloorAnchor[] = [
-  { x: 41.01, bottom: 70.98, size: 5.4, padBottom: PROP_PAD(118) },
-  { x: 43.12, bottom: 70.46, size: 5.4, padBottom: PROP_PAD(118) },
-  { x: 45.24, bottom: 69.94, size: 5.4, padBottom: PROP_PAD(118) },
-  { x: 47.35, bottom: 69.49, size: 5.4, padBottom: PROP_PAD(118) },
+  { x: 39.2, bottom: 71.5, size: 4.3, padBottom: PROP_PAD(118) },
+  { x: 42.1, bottom: 70.7, size: 4.3, padBottom: PROP_PAD(118) },
+  { x: 45.0, bottom: 69.9, size: 4.3, padBottom: PROP_PAD(118) },
+  { x: 47.9, bottom: 69.1, size: 4.3, padBottom: PROP_PAD(118) },
 ];
 
 export function shelfAnchorFor(slot: string | null, fallbackIndex: number): FloorAnchor {
@@ -117,13 +117,13 @@ export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
   // West Wing: 2F Loft
   "loft:floor_left": { x: 34.13, bottom: 61.16, size: 11.4, padBottom: PROP_PAD(119) },
   "loft:floor_right": { x: 61.9, bottom: 61.76, size: 11.4, padBottom: PROP_PAD(119) },
-  "loft:wall_left": { x: 24.4, bottom: 47.4, size: 11.2, padBottom: PROP_PAD(119) },
-  "loft:wall_right": { x: 74.2, bottom: 49.7, size: 11.2, padBottom: PROP_PAD(119) },
+  "loft:wall_left": { x: 31.0, bottom: 48.8, size: 11.2, padBottom: PROP_PAD(119) },
+  "loft:wall_right": { x: 69.2, bottom: 50.8, size: 11.2, padBottom: PROP_PAD(119) },
   "loft:rug": { x: 49.74, bottom: 62.6, size: 25.5, padBottom: PROP_PAD(119) },
 
   // West Wing: 3F Garden
-  "garden:floor_left": { x: 39.42, bottom: 36.9, size: 11.2, padBottom: PROP_PAD(119) },
-  "garden:floor_front": { x: 47.2, bottom: 42.1, size: 10.6, padBottom: PROP_PAD(119) },
+  "garden:floor_left": { x: 37.0, bottom: 36.0, size: 11.2, padBottom: PROP_PAD(119) },
+  "garden:floor_front": { x: 52.5, bottom: 42.6, size: 10.6, padBottom: PROP_PAD(119) },
   "garden:pond": { x: 55.03, bottom: 36.2, size: 11.2, padBottom: PROP_PAD(119) },
   "garden:wall_left": { x: 41.01, bottom: 29.46, size: 11.0, padBottom: PROP_PAD(119) },
   "garden:wall_right": { x: 69.84, bottom: 32.29, size: 11.0, padBottom: PROP_PAD(119) },
@@ -131,12 +131,12 @@ export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
   // East Wing: 1F Courtyard
   "courtyard:floor_lawn": { x: 64.5, bottom: 85.2, size: 11.2, padBottom: PROP_PAD(119) },
   "courtyard:floor_porch": { x: 35.5, bottom: 86.4, size: 10.8, padBottom: PROP_PAD(119) },
-  "courtyard:wall_fence_left": { x: 38.0, bottom: 75.5, size: 10.6, padBottom: PROP_PAD(119) },
+  "courtyard:wall_fence_left": { x: 36.2, bottom: 77.6, size: 10.6, padBottom: PROP_PAD(119) },
   "courtyard:wall_fence_right": { x: 66.5, bottom: 78.2, size: 10.8, padBottom: PROP_PAD(119) },
   "courtyard:rug": { x: 52.5, bottom: 88.2, size: 25.0, padBottom: PROP_PAD(119) },
 
   // East Wing: 2F Kitchen
-  "kitchen:floor_left": { x: 37.5, bottom: 61.5, size: 10.8, padBottom: PROP_PAD(119) },
+  "kitchen:floor_left": { x: 41.8, bottom: 63.0, size: 10.8, padBottom: PROP_PAD(119) },
   "kitchen:floor_right": { x: 63.0, bottom: 61.2, size: 11.2, padBottom: PROP_PAD(119) },
   "kitchen:wall_left": { x: 42.5, bottom: 48.0, size: 10.6, padBottom: PROP_PAD(119) },
   "kitchen:wall_right": { x: 71.0, bottom: 52.2, size: 10.8, padBottom: PROP_PAD(119) },
@@ -145,8 +145,8 @@ export const DECOR_SLOT_ANCHORS: Readonly<Record<string, FloorAnchor>> = {
   // East Wing: 3F Observatory
   "observatory:floor_left": { x: 34.5, bottom: 35.2, size: 10.8, padBottom: PROP_PAD(119) },
   "observatory:floor_front": { x: 61.5, bottom: 35.5, size: 10.8, padBottom: PROP_PAD(119) },
-  "observatory:wall_railing": { x: 64.5, bottom: 26.5, size: 11.0, padBottom: PROP_PAD(119) },
-  "observatory:rug": { x: 49.5, bottom: 36.8, size: 22.0, padBottom: PROP_PAD(119) },
+  "observatory:wall_railing": { x: 64.2, bottom: 25.0, size: 10.4, padBottom: PROP_PAD(118) },
+  "observatory:rug": { x: 49.8, bottom: 36.3, size: 19.0, padBottom: PROP_PAD(119) },
 };
 
 /** Per-item visual sizing, bottom padding, opaque sprite hitboxes (% of 128x128), and obstacle radii. */
@@ -270,7 +270,7 @@ const DECOR_ITEM_METRICS: Readonly<
     obsRy: 1.05,
   },
   decor_star_rug: {
-    size: 24.5,
+    size: 19.0,
     padBottom: 0.0703,
     hitbox: { left: 4.7, top: 43.8, width: 90.6, height: 49.2 },
   },
@@ -426,8 +426,8 @@ export interface SouvenirReaction {
 
 export const SOUVENIR_REACTIONS: Record<string, SouvenirReaction> = {
   souvenir_snow_globe: { line: "Swirling little snowstorm! ❄️", effect: "snow" },
-  souvenir_bagel: { line: "Still warm from St-Viateur! 🥯", effect: "steam" },
-  souvenir_maple_leaf: { line: "Montreal autumn keepsake 🍁", effect: "maple" },
+  souvenir_bagel: { line: "Still warm from the bakery! 🥯", effect: "steam" },
+  souvenir_maple_leaf: { line: "Crisp autumn keepsake 🍁", effect: "maple" },
   souvenir_mini_poutine: { line: "Squeaky cheese curds! 🍟", effect: "steam" },
 };
 
@@ -585,7 +585,7 @@ export const HAT_FIT: Readonly<Record<HatKind, HatFit>> = {
   beanie: { scale: 0.96, anchor: 0.86, sink: 0.22, dx: 0.0, slot: "head" },
   crown: { scale: 0.74, anchor: 0.8, sink: 0.05, dx: 0.0, slot: "head" },
   beret: { scale: 0.94, anchor: 0.74, sink: 0.14, dx: 0.02, slot: "head" },
-  flower_crown: { scale: 1.02, anchor: 0.76, sink: 0.08, dx: 0.0, slot: "head" },
+  flower_crown: { scale: 1.14, anchor: 0.68, sink: 0.14, dx: 0.0, slot: "head" },
   chef: { scale: 0.9, anchor: 0.84, sink: 0.1, dx: 0.0, slot: "head" },
   scarf: { scale: 1.04, anchor: 0.28, sink: 0.0, dx: 0.03, slot: "neck" },
   bow: { scale: 0.62, anchor: 0.4, sink: 0.0, dx: 0.0, slot: "neck" },
@@ -596,10 +596,10 @@ export const SPECIES_COSMETIC_FIT: Readonly<
   Record<PetSpecies, { headScale: number; neckScale: number; neckDx: number }>
 > = {
   duck: { headScale: 1.04, neckScale: 1.04, neckDx: 0.06 },
-  cat: { headScale: 0.72, neckScale: 0.9, neckDx: 0.02 },
+  cat: { headScale: 0.88, neckScale: 0.9, neckDx: 0.02 },
   bunny: { headScale: 0.94, neckScale: 0.94, neckDx: 0.02 },
   frog: { headScale: 0.8, neckScale: 0.88, neckDx: 0.0 },
-  corgi: { headScale: 0.72, neckScale: 0.94, neckDx: 0.03 },
+  corgi: { headScale: 0.88, neckScale: 0.94, neckDx: 0.03 },
 };
 
 const HAT_ASSET_TO_KIND: Readonly<Record<string, HatKind>> = {
@@ -674,7 +674,7 @@ export function petHatStyle(
   const isNeck = fit.slot === "neck";
   const speciesScale = isNeck ? speciesFit.neckScale : speciesFit.headScale;
   const dx = isNeck ? fit.dx + speciesFit.neckDx : fit.dx;
-  const sink = species === "duck" && kind === "flower_crown" ? 0.14 : fit.sink;
+  const sink = species === "duck" && kind === "flower_crown" ? 0.22 : fit.sink;
 
   const size = head.w * fit.scale * speciesScale;
   const cx = head.cx + dx * head.w;

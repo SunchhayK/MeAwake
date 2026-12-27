@@ -87,6 +87,34 @@ function clamp01(value: number): number {
   return Math.max(0.05, Math.min(0.95, value));
 }
 
+/**
+ * Well-spaced default spawn spots so newly loaded or adopted pets start cleanly
+ * clear of furniture (1F bowl/lamp, 2F record player, 3F pond/birdbath/lantern).
+ */
+export function defaultPetSpawnPoint(
+  species: PetSpecies,
+  room: RoomId,
+  indexInRoom = 0,
+  obstacles: readonly ObstacleEllipse[] = [],
+): Point {
+  let base: Point | null = null;
+  if (species === "duck" && room === "living") base = { x: 50.5, y: 84.8 };
+  else if (species === "bunny" && room === "living") base = { x: 59.0, y: 83.4 };
+  else if (species === "cat" && room === "loft") base = { x: 46.5, y: 58.6 };
+  else if (species === "frog" && room === "garden") base = { x: 63.5, y: 39.2 };
+  else if (species === "corgi" && (room === "living" || room === "courtyard")) {
+    base = { x: 45.0, y: 86.2 };
+  }
+
+  const origin = base ?? roomHomePoint(room);
+  const offsetX = base
+    ? 0
+    : indexInRoom === 0
+      ? 0
+      : (indexInRoom % 2 === 0 ? -1 : 1) * (5 + (indexInRoom % 3) * 2.5);
+  return clampToRoomFloor({ x: origin.x + offsetX, y: origin.y }, room, obstacles);
+}
+
 /** Returns a pet's movement and resting profile adjusted by its individual temperament. */
 export function speciesProfile(
   species: PetSpecies,
