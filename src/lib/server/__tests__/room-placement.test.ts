@@ -96,7 +96,7 @@ describe("ROOM_SLOTS (2 wings, 6 rooms, 30 slots)", () => {
     const hats = ROOM_ITEM_CATALOG.filter((i) => i.category === "hat");
     expect(hats).toHaveLength(8);
     const souvenirs = ROOM_ITEM_CATALOG.filter((i) => i.category === "souvenir");
-    expect(souvenirs).toHaveLength(6);
+    expect(souvenirs).toHaveLength(7);
 
     const buyableTotal = ROOM_ITEM_CATALOG.filter((i) => !i.starter && i.price > 0).reduce(
       (sum, item) => sum + item.price,
