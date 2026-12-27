@@ -6,7 +6,11 @@ export type PetStage = (typeof PET_STAGES)[number];
 export const ACTIVITY_TYPES = ["checkin", "photo", "prompt", "moment", "pet"] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
-/** Minimum level for each stage. The egg is Lv. 0 until both partners warm it. */
+/** Companion interactions layered on top of core daily check-in activities. */
+export const BONUS_ACTIVITY_TYPES = ["treat", "feast", "gift"] as const;
+export type BonusActivityType = (typeof BONUS_ACTIVITY_TYPES)[number];
+
+/** Minimum level for each stage. The egg is Lv. 0 until both people warm it. */
 export const STAGE_UNLOCK_LEVELS: Readonly<Record<PetStage, number>> = {
   egg: 0,
   duckling: 1,
@@ -25,7 +29,7 @@ export const MAX_LEVEL = 99;
 export const LEVEL_UP_STAR_BONUS = 10;
 
 /**
- * How many times per partner per cycle each activity type grants EXP and Stars.
+ * How many times per person per cycle each activity type grants EXP and Stars.
  * Extra notes and photos still save to Memories, they just earn nothing.
  */
 export const DAILY_EXP_CAPS: Readonly<Record<ActivityType, number>> = {
@@ -43,6 +47,23 @@ export const ACTIVITY_REWARDS: Readonly<Record<ActivityType, { exp: number; star
   moment: { exp: 50, stars: 15 },
   pet: { exp: 5, stars: 1 },
 };
+
+export const BONUS_DAILY_CAPS: Readonly<Record<BonusActivityType, number>> = {
+  treat: 3,
+  feast: 1,
+  gift: 2,
+};
+
+export const BONUS_ACTIVITY_REWARDS: Readonly<
+  Record<BonusActivityType, { exp: number; stars: number }>
+> = {
+  treat: { exp: 10, stars: 3 },
+  feast: { exp: 35, stars: 12 },
+  gift: { exp: 15, stars: 5 },
+};
+
+/** Extra reward when a pet receives its favorite pantry treat. */
+export const FAVORITE_TREAT_BONUS = { exp: 5, stars: 2 } as const;
 
 /** EXP needed to go from `level` to `level + 1`. */
 export function xpForLevel(level: number): number {
@@ -139,14 +160,14 @@ export function expToNextLevel(level: number, exp: number): number {
   return Math.max(0, xpForLevel(level) - exp);
 }
 
-/** Both partners warmed the egg: it hatches into a Lv. 1 duckling. */
+/** Both people warmed the egg: it hatches into a Lv. 1 duckling. */
 export function hatchEgg(): PetProgress {
   return { level: 1, exp: 0, stage: "duckling" };
 }
 
 /**
- * Reward for one activity given how many rewarded activities of that type the
- * partner already logged this cycle.
+ * Reward for one core activity given how many rewarded activities of that type
+ * the person already logged this cycle.
  */
 export function getActivityReward(
   type: ActivityType,
@@ -154,6 +175,29 @@ export function getActivityReward(
 ): { exp: number; stars: number; capped: boolean } {
   if (alreadyRewardedToday >= DAILY_EXP_CAPS[type]) return { exp: 0, stars: 0, capped: true };
   return { ...ACTIVITY_REWARDS[type], capped: false };
+}
+
+/**
+ * Reward for a bonus treat, co-op feast, or surprise gift. Favorite treats earn
+ * a small extra EXP and Star boost when under the daily cap.
+ */
+export function getBonusReward(
+  type: BonusActivityType,
+  alreadyRewardedToday: number,
+  options: { favoriteTreat?: boolean } = {},
+): { exp: number; stars: number; capped: boolean } {
+  if (alreadyRewardedToday >= BONUS_DAILY_CAPS[type]) {
+    return { exp: 0, stars: 0, capped: true };
+  }
+  const base = BONUS_ACTIVITY_REWARDS[type];
+  if (type === "treat" && options.favoriteTreat) {
+    return {
+      exp: base.exp + FAVORITE_TREAT_BONUS.exp,
+      stars: base.stars + FAVORITE_TREAT_BONUS.stars,
+      capped: false,
+    };
+  }
+  return { ...base, capped: false };
 }
 
 /** Bar fill for `Lv. 12 • 140 / 245 EXP` style displays, 0..1. */
