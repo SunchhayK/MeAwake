@@ -4,7 +4,8 @@
  * concurrent actions from both housemates serialize cleanly.
  */
 
-import { and, count, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
   MILESTONE_CATALOG,
@@ -59,6 +60,7 @@ import type {
   RoomItemDTO,
   RoomStateResponse,
 } from "@/lib/api-types";
+import { verifyPasscode } from "@/lib/auth";
 import { getChapterState, type ChapterState } from "@/lib/game/countdown";
 import {
   MAX_LEVEL,
@@ -80,7 +82,15 @@ import {
   type QuestKey,
 } from "@/lib/game/quests";
 import { evaluatePairBowlDates, getLocalCycleDate } from "@/lib/game/streak";
-import { addDays, cycleDateToDayNumber, type CycleDate } from "@/lib/game/time";
+import {
+  addDays,
+  cycleDateToDayNumber,
+  formatCycleDate,
+  getZonedParts,
+  isValidTimeZone,
+  zonedTimeToUtc,
+  type CycleDate,
+} from "@/lib/game/time";
 import {
   PET_SPECIES,
   SPECIES_CATALOG,
@@ -94,8 +104,9 @@ import {
   type PetSpecies,
   type TreatType,
 } from "@/lib/pets";
-import { ROOMS, effectivePlacement, isRoomId, type RoomId } from "@/lib/room-slots";
+import { ROOMS, ROOM_IDS, effectivePlacement, isRoomId, wingForRoom, type RoomId } from "@/lib/room-slots";
 import { ApiError, badRequest, conflict, notFound } from "./errors";
+import { sendPartnerPush } from "./push";
 import {
   FEEDING_ACTIVITY_TYPES,
   activityMessage,
@@ -123,12 +134,13 @@ import type {
   AdoptPetInput,
   CreateChapterInput,
   CreateGiftInput,
+  DeleteAccountInput,
   MemoriesQuery,
   SettingsInput,
   ShopInput,
   TreatActionInput,
 } from "./validation";
-import { parsePhotoDataUrl } from "./validation";
+import { MAX_PASSCODE_LENGTH, parsePhotoDataUrl } from "./validation";
 import { getCityWeather } from "./weather";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -143,8 +155,45 @@ const FEAST_COMPLETION_REWARD = { exp: 35, stars: 15 } as const;
 const GIFT_FOUND_REWARD = { exp: 10, stars: 5 } as const;
 const FED_HISTORY_LIMIT = 400;
 const ROOM_WEATHER_TIMEOUT_MS = 500;
+const SYNC_TOKEN_BUCKET_MS = 15 * 60 * 1000;
+/**
+ * Daily cap for hiding gifts per member per local cycle. Note: `BONUS_DAILY_CAPS.gift`
+ * in `progression.ts` is 2 for EXP rewards (locked by progression tests); we allow
+ * hiding up to 3 surprises per day.
+ */
+const MAX_HIDDEN_GIFTS_PER_DAY = 3;
+const SHELF_SLOTS = ["shelf_1", "shelf_2", "shelf_3", "shelf_4"] as const;
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 export { UPLOADS_PUBLIC_PREFIX };
+
+/** Formats a plain YYYY-MM-DD date in the given IANA timezone without UTC off-by-one shifts. */
+export function formatDayInTimeZone(date: Date, timeZone: string): CycleDate {
+  const safeTz = isValidTimeZone(timeZone) ? timeZone : "UTC";
+  const parts = getZonedParts(date, safeTz);
+  return formatCycleDate(parts.year, parts.month, parts.day);
+}
+
+/** Deterministic composite polling token capturing revision, member local dates, and 15-min bucket. */
+export function computeSyncToken(
+  house: Pick<House, "revision">,
+  pair: { you: Pick<HouseMember, "timezone">; partner: Pick<HouseMember, "timezone"> | null },
+  now: Date = new Date(),
+): string {
+  const youCycle = getLocalCycleDate(now, pair.you.timezone);
+  const partnerCycle = pair.partner ? getLocalCycleDate(now, pair.partner.timezone) : "none";
+  const bucket = Math.floor(now.getTime() / SYNC_TOKEN_BUCKET_MS);
+  return `${house.revision}:${youCycle}:${partnerCycle}:${bucket}`;
+}
+
+function formatShortCycleDate(cycleDate: CycleDate): string {
+  const [yearStr, monthStr, dayStr] = cycleDate.split("-");
+  const monthIdx = Number(monthStr) - 1;
+  const day = Number(dayStr);
+  const month = SHORT_MONTHS[monthIdx];
+  if (!yearStr || !month || !Number.isFinite(day) || day < 1) return cycleDate;
+  return `${month} ${day}`;
+}
 
 /** A house member's 4:00 AM local cycle date. */
 export function memberCycleDate(member: Pick<HouseMember, "timezone">, now: Date): CycleDate {
@@ -244,7 +293,7 @@ async function syncChapterUnlocks(
   house: House,
   now: Date,
   existingItems?: HouseItem[],
-): Promise<ChapterState> {
+): Promise<{ chapter: ChapterState; insertedItems: HouseItem[]; unlockedMilestoneKeys: string[] }> {
   const chapter = getChapterState({
     now,
     chapterType: house.chapterType,
@@ -253,6 +302,7 @@ async function syncChapterUnlocks(
     endDate: house.chapterEndDate,
   });
 
+  let insertedItems: HouseItem[] = [];
   const knownSouvenirs = chapter.souvenirsUnlocked.filter((key) => Boolean(findCatalogItem(key)));
   if (knownSouvenirs.length > 0) {
     const ownedRows =
@@ -277,28 +327,46 @@ async function syncChapterUnlocks(
       .filter((key) => !ownedKeys.has(key))
       .map((itemKey) => {
         const def = findCatalogItem(itemKey)!;
-        const canAutoEquip = def.slot !== null && !occupiedShelves.has(def.slot);
-        if (canAutoEquip && def.slot) occupiedShelves.add(def.slot);
+        const preferredSlot = def.slot && !occupiedShelves.has(def.slot) ? def.slot : null;
+        const assignedSlot =
+          preferredSlot ?? SHELF_SLOTS.find((slot) => !occupiedShelves.has(slot)) ?? null;
+        if (assignedSlot) {
+          occupiedShelves.add(assignedSlot);
+          return {
+            houseId: house.id,
+            itemKey,
+            unlockedAt: now,
+            isEquipped: true,
+            placedRoom: "living" as const,
+            placedSlot: assignedSlot,
+          };
+        }
         return {
           houseId: house.id,
           itemKey,
           unlockedAt: now,
-          isEquipped: canAutoEquip,
+          isEquipped: false,
           placedRoom: null,
           placedSlot: null,
         };
       });
 
     if (toInsert.length > 0) {
-      await exec
+      insertedItems = await exec
         .insert(houseItems)
         .values(toInsert)
-        .onConflictDoNothing({ target: [houseItems.houseId, houseItems.itemKey] });
+        .onConflictDoNothing({ target: [houseItems.houseId, houseItems.itemKey] })
+        .returning();
     }
   }
 
-  await unlockHouseMilestones(exec, house.id, countdownMilestoneKeys(chapter), now);
-  return chapter;
+  const unlockedMilestoneKeys = await unlockHouseMilestones(
+    exec,
+    house.id,
+    countdownMilestoneKeys(chapter),
+    now,
+  );
+  return { chapter, insertedItems, unlockedMilestoneKeys };
 }
 
 /** Recent distinct feeding cycle dates for both members, safe across 12h+ timezones. */
@@ -532,6 +600,7 @@ function toPendingAdoptionDTO(
   const picker = [pair.you, pair.partner].find((m) => m?.id === pending.pickedByMemberId) ?? pair.you;
   const isPicker = pending.pickedByMemberId === viewer.id;
   const canReveal = !pair.partner || !isPicker;
+  const includeRevealInfo = isPicker || canReveal;
   return {
     thresholdIndex: pending.thresholdIndex,
     pickedByMemberId: pending.pickedByMemberId,
@@ -539,7 +608,7 @@ function toPendingAdoptionDTO(
     pickedByName: picker.name,
     pickedAt: pending.pickedAt,
     canReveal,
-    ...(isPicker
+    ...(includeRevealInfo
       ? {
           species: pending.species,
           coat: pending.coat,
@@ -654,7 +723,7 @@ export async function catMemoryFlashback(
       id: photo.id,
       cycleDate: photo.localCycleDate,
       createdAt: photo.createdAt.toISOString(),
-      title: photo.note ? photo.note.slice(0, 60) : `Snapshot from ${photo.localCycleDate}`,
+      title: photo.note ? photo.note.slice(0, 60) : `Snapshot from ${formatShortCycleDate(photo.localCycleDate)}`,
       note: photo.note,
       photoKey: photo.photoKey,
       partnerName: photo.partnerName,
@@ -669,7 +738,7 @@ export async function catMemoryFlashback(
       id: prompt.id,
       cycleDate: prompt.cycleDate,
       createdAt: `${prompt.cycleDate}T12:00:00.000Z`,
-      title: `Prompt from ${prompt.cycleDate}`,
+      title: `Memory from ${formatShortCycleDate(prompt.cycleDate)}`,
       promptText: prompt.promptText,
       yourAnswer: mine,
       partnerAnswer: theirs,
@@ -743,6 +812,28 @@ export async function getHouseRevision(houseId: string): Promise<number | null> 
   return row?.revision ?? null;
 }
 
+export async function getHouseSyncState(
+  houseId: string,
+  now: Date = new Date(),
+): Promise<{ revision: number; syncToken: string } | null> {
+  const db = getDb();
+  const [[house], members] = await Promise.all([
+    db.select({ revision: houses.revision }).from(houses).where(eq(houses.id, houseId)).limit(1),
+    db
+      .select({ slug: houseMembers.slug, timezone: houseMembers.timezone })
+      .from(houseMembers)
+      .where(eq(houseMembers.houseId, houseId)),
+  ]);
+  if (!house) return null;
+  const you = members.find((m) => m.slug === "you");
+  if (!you) return null;
+  const partner = members.find((m) => m.slug === "partner") ?? null;
+  return {
+    revision: house.revision,
+    syncToken: computeSyncToken(house, { you, partner }, now),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Room snapshot
 
@@ -767,7 +858,8 @@ export async function buildRoomState(
     recentRows,
     noteRows,
     treatRows,
-    giftRows,
+    unfoundGiftRows,
+    foundGiftRows,
     chapterRows,
     flashback,
     weather,
@@ -802,6 +894,7 @@ export async function buildRoomState(
       .where(
         and(
           eq(activities.houseId, house.id),
+          inArray(activities.type, ["checkin", "photo", "moment", "gift"]),
           isNotNull(activities.note),
           sql`length(trim(${activities.note})) > 0`,
         ),
@@ -816,9 +909,14 @@ export async function buildRoomState(
     db
       .select()
       .from(hiddenGifts)
-      .where(eq(hiddenGifts.houseId, house.id))
-      .orderBy(desc(hiddenGifts.createdAt))
-      .limit(40),
+      .where(and(eq(hiddenGifts.houseId, house.id), isNull(hiddenGifts.foundAt)))
+      .orderBy(desc(hiddenGifts.createdAt)),
+    db
+      .select()
+      .from(hiddenGifts)
+      .where(and(eq(hiddenGifts.houseId, house.id), isNotNull(hiddenGifts.foundAt)))
+      .orderBy(desc(hiddenGifts.foundAt), desc(hiddenGifts.createdAt))
+      .limit(20),
     db
       .select()
       .from(chapters)
@@ -835,12 +933,21 @@ export async function buildRoomState(
         ]).then(([you, partner]) => ({ you, partner })),
   ]);
 
-  const chapter = await syncChapterUnlocks(db, house, now, ownedItemRows);
+  const {
+    chapter,
+    insertedItems,
+    unlockedMilestoneKeys: newlyUnlockedMilestoneKeys,
+  } = await syncChapterUnlocks(db, house, now, ownedItemRows);
+  const allOwnedItems = insertedItems.length > 0 ? [...ownedItemRows, ...insertedItems] : ownedItemRows;
+  const allMilestoneRows =
+    newlyUnlockedMilestoneKeys.length > 0
+      ? await db.select().from(houseMilestones).where(eq(houseMilestones.houseId, house.id))
+      : unlockedMilestoneRows;
   const evaluation = evaluateHouseBowl(house, pair, current.slug, fedCycles, now);
   const starter = findStarterPet(housePets);
 
-  const ownedByKey = new Map(ownedItemRows.map((row) => [row.itemKey, row]));
-  const milestoneByKey = new Map(unlockedMilestoneRows.map((row) => [row.milestoneKey, row]));
+  const ownedByKey = new Map(allOwnedItems.map((row) => [row.itemKey, row]));
+  const milestoneByKey = new Map(allMilestoneRows.map((row) => [row.milestoneKey, row]));
 
   const roomItemDTOs: RoomItemDTO[] = ROOM_ITEM_CATALOG.map((def) => {
     const owned = ownedByKey.get(def.itemKey);
@@ -893,10 +1000,15 @@ export async function buildRoomState(
       : pendingPartnerSummary(house, pair.you),
   };
 
-  // Visible gifts: all unfound gifts plus the 20 most recent found gifts.
-  const unfoundGifts = giftRows.filter((g) => g.foundAt === null);
-  const foundGifts = giftRows.filter((g) => g.foundAt !== null).slice(0, 20);
-  const visibleGifts = [...unfoundGifts, ...foundGifts].map((g) => toHiddenGiftDTO(g, current.slug));
+  // Visible gifts: all unfound gifts (never truncated) plus the 20 most recent found gifts.
+  const visibleGifts = [...unfoundGiftRows, ...foundGiftRows].map((g) => toHiddenGiftDTO(g, current.slug));
+
+  const houseTimezone = pair.you.timezone;
+  const chapterStartDay = formatDayInTimeZone(house.chapterStartDate, houseTimezone);
+  const chapterEndDay = house.chapterEndDate
+    ? formatDayInTimeZone(house.chapterEndDate, houseTimezone)
+    : null;
+  const syncToken = computeSyncToken(house, pair, now);
 
   const starterStage = starter.stage === "baby" || starter.stage === "grown" ? "duckling" : starter.stage;
 
@@ -908,6 +1020,10 @@ export async function buildRoomState(
       houseName: house.houseName,
       relationshipType: house.relationshipType,
       revision: house.revision,
+      syncToken,
+      houseTimezone,
+      chapterStartDay,
+      chapterEndDay,
       starsBalance: house.starsBalance,
       currentStreak: evaluation.state.currentStreak,
       longestStreak: evaluation.state.longestStreak,
@@ -1003,8 +1119,9 @@ export async function getMemories(
   const viewerCycle = memberCycleDate(member, now);
 
   const conditions = [eq(activities.houseId, house.id), ne(activities.type, "pet")];
-  if (query.filter === "photos") conditions.push(eq(activities.type, "photo"));
-  else if (query.filter === "prompts") conditions.push(eq(activities.type, "prompt"));
+  if (query.filter === "photos") {
+    conditions.push(or(eq(activities.type, "photo"), isNotNull(activities.photoKey))!);
+  } else if (query.filter === "prompts") conditions.push(eq(activities.type, "prompt"));
   else if (query.filter === "moments") conditions.push(eq(activities.type, "moment"));
 
   if (query.cursor) {
@@ -1036,9 +1153,14 @@ export async function getMemories(
     db
       .select()
       .from(promptEntries)
-      .where(eq(promptEntries.houseId, house.id))
+      .where(
+        and(
+          eq(promptEntries.houseId, house.id),
+          or(eq(promptEntries.cycleDate, viewerCycle), sql`${promptEntries.answers} <> '{}'::jsonb`),
+        ),
+      )
       .orderBy(desc(promptEntries.cycleDate))
-      .limit(90),
+      .limit(1000),
     catMemoryFlashback(db, house.id, member.slug, viewerCycle),
   ]);
 
@@ -1173,8 +1295,8 @@ export async function warmEgg(
       await bumpRevision(tx, house.id, now);
       return emptyFeedback(
         alreadyWarmed
-          ? "You already warmed the egg. Waiting for your partner to warm it too."
-          : "Egg warmed! Waiting for your partner to warm it too.",
+          ? "You already warmed the egg. Waiting for your housemate to warm it too."
+          : "Egg warmed! Waiting for your housemate to warm it too.",
         starter.level,
       );
     }
@@ -1426,11 +1548,16 @@ export async function logActivity(
   now: Date = new Date(),
 ): Promise<MutationResponse> {
   const saved = input.type === "photo" && input.photoDataUrl ? await savePhoto(input.photoDataUrl) : null;
+  let result: {
+    feedback: ActionFeedback;
+    otherSub: StoredPushSubscription | null;
+    memberName: string;
+  };
   try {
-    const feedback = await getDb().transaction(async (tx) => {
+    result = await getDb().transaction(async (tx) => {
       const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
       const housePets = await loadHousePets(tx, house.id, true);
-      return recordActivity(tx, {
+      const feedback = await recordActivity(tx, {
         member,
         pair,
         house,
@@ -1442,12 +1569,36 @@ export async function logActivity(
         awakeStatus: input.awakeStatus,
         now,
       });
+      const other = member.slug === "you" ? pair.partner : pair.you;
+      return {
+        feedback,
+        otherSub: other?.pushSubscription ?? null,
+        memberName: member.name,
+      };
     });
-    return await respond(memberId, feedback, now);
   } catch (error) {
     if (saved) await deleteUploadedPhoto(saved.filename).catch(() => undefined);
     throw error;
   }
+
+  if (isFeedingActivity(input.type) && result.otherSub) {
+    const title =
+      input.type === "photo"
+        ? `${result.memberName} dropped a photo`
+        : input.type === "moment"
+          ? `${result.memberName} logged a moment`
+          : `${result.memberName} checked in`;
+    const body =
+      input.note ??
+      (input.type === "photo"
+        ? "Open Memories to see it."
+        : input.type === "moment"
+          ? "Feast time!"
+          : "Their half of the bowl is full!");
+    void sendPartnerPush(result.otherSub, { title, body, url: "/" });
+  }
+
+  return await respond(memberId, result.feedback, now);
 }
 
 export async function answerPrompt(
@@ -1455,7 +1606,7 @@ export async function answerPrompt(
   input: { cycleDate: CycleDate | null; text: string },
   now: Date = new Date(),
 ): Promise<MutationResponse> {
-  const feedback = await getDb().transaction(async (tx) => {
+  const { feedback, otherSub, memberName } = await getDb().transaction(async (tx) => {
     const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
     const housePets = await loadHousePets(tx, house.id, true);
     const today = memberCycleDate(member, now);
@@ -1492,14 +1643,28 @@ export async function answerPrompt(
       awakeStatus: null,
       now,
     });
+    const other = member.slug === "you" ? pair.partner : pair.you;
     const partnerAnswered = Boolean(answers[otherSlug(member.slug)]);
     return {
-      ...result,
-      message: partnerAnswered
-        ? `${result.message} Your partner's answer is unlocked!`
-        : `${result.message} Their answer will unlock once they reply.`,
+      feedback: {
+        ...result,
+        message: partnerAnswered
+          ? `${result.message} Your housemate's answer is unlocked!`
+          : `${result.message} Their answer will unlock once they reply.`,
+      },
+      otherSub: other?.pushSubscription ?? null,
+      memberName: member.name,
     };
   });
+
+  if (otherSub) {
+    void sendPartnerPush(otherSub, {
+      title: `${memberName} answered today's prompt`,
+      body: "Open the house to read what they wrote.",
+      url: "/",
+    });
+  }
+
   return respond(memberId, feedback, now);
 }
 
@@ -1752,7 +1917,7 @@ export async function adoptPet(
   input: AdoptPetInput,
   now: Date = new Date(),
 ): Promise<MutationResponse> {
-  const feedback = await getDb().transaction(async (tx) => {
+  const { feedback, notify } = await getDb().transaction(async (tx) => {
     const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
     const housePets = await loadHousePets(tx, house.id, true);
     const starter = findStarterPet(housePets);
@@ -1790,10 +1955,20 @@ export async function adoptPet(
         .where(eq(houses.id, house.id));
       await touchMember(tx, memberId, now);
 
-      return emptyFeedback(
-        "You tucked a surprise companion into the basket! Wait for your housemate to lift the blanket and name them.",
-        starter.level,
-      );
+      const other = member.slug === "you" ? pair.partner : pair.you;
+      return {
+        feedback: emptyFeedback(
+          "You tucked a surprise companion into the basket! Wait for your housemate to lift the blanket and name them.",
+          starter.level,
+        ),
+        notify: other?.pushSubscription
+          ? {
+              sub: other.pushSubscription,
+              title: "A surprise adoption basket arrived!",
+              body: `${member.name} tucked a new friend inside. Lift the blanket to meet and name them.`,
+            }
+          : null,
+      };
     }
 
     // reveal
@@ -1808,6 +1983,17 @@ export async function adoptPet(
 
     const picker = [pair.you, pair.partner].find((m) => m?.id === pending.pickedByMemberId) ?? pair.you;
     const def = SPECIES_CATALOG[pending.species];
+    const homeWing = wingForRoom(def.homeRoom);
+    const candidateRooms: RoomId[] = [
+      def.homeRoom,
+      ...ROOM_IDS.filter((r) => r !== def.homeRoom && wingForRoom(r) === homeWing),
+      ...ROOM_IDS.filter((r) => wingForRoom(r) !== homeWing),
+    ];
+    const targetRoom =
+      candidateRooms.find(
+        (room) => housePets.filter((p) => currentPetRoom(p) === room).length < MAX_PETS_PER_ROOM,
+      ) ?? def.homeRoom;
+
     const [created] = await tx
       .insert(pets)
       .values({
@@ -1819,7 +2005,7 @@ export async function adoptPet(
         stage: "baby",
         level: 1,
         exp: 0,
-        room: def.homeRoom,
+        room: targetRoom,
         movedBy: member.slug,
         movedAt: now,
         isStarter: false,
@@ -1849,14 +2035,26 @@ export async function adoptPet(
     await touchMember(tx, memberId, now);
 
     return {
-      ...emptyFeedback(
-        `Welcome home, ${input.petName}! Your new ${def.label} moved into ${ROOMS[def.homeRoom].label}! (+${ADOPTION_REVEAL_STARS} Stars)`,
-        starter.level,
-      ),
-      starsEarned: ADOPTION_REVEAL_STARS,
-      adoptedPetId: created.id,
-    } satisfies ActionFeedback;
+      feedback: {
+        ...emptyFeedback(
+          `Welcome home, ${input.petName}! Your new ${def.label} moved into ${ROOMS[targetRoom].label}! (+${ADOPTION_REVEAL_STARS} Stars)`,
+          starter.level,
+        ),
+        starsEarned: ADOPTION_REVEAL_STARS,
+        adoptedPetId: created.id,
+      } satisfies ActionFeedback,
+      notify: null,
+    };
   });
+
+  if (notify) {
+    void sendPartnerPush(notify.sub, {
+      title: notify.title,
+      body: notify.body,
+      url: "/",
+    });
+  }
+
   return respond(memberId, feedback, now);
 }
 
@@ -1916,6 +2114,22 @@ export async function handleTreatAction(
       return emptyFeedback("Feast replay closed.", starter.level);
     }
 
+    if (input.action === "feast_dismiss" || (input.action === "feast" && input.dismiss)) {
+      if (house.feastTray?.completedAt) {
+        await tx
+          .update(houses)
+          .set({
+            feastTray: null,
+            revision: sql`${houses.revision} + 1`,
+            updatedAt: now,
+          })
+          .where(eq(houses.id, house.id));
+        await touchMember(tx, memberId, now);
+        return emptyFeedback("Feast tray cleared.", starter.level);
+      }
+      return emptyFeedback("No completed feast to clear.", starter.level);
+    }
+
     if (input.action === "feast") {
       const [treat] = await tx
         .select()
@@ -1930,6 +2144,9 @@ export async function handleTreatAction(
         .limit(1)
         .for("update");
       if (!treat) throw notFound("That treat isn't in your pantry anymore.");
+      if (treat.savedForSlug && treat.savedForSlug !== member.slug) {
+        throw badRequest("You saved that treat for your housemate!");
+      }
 
       const existingTray = house.feastTray;
       const trayOpen = existingTray && !existingTray.completedAt;
@@ -1969,7 +2186,9 @@ export async function handleTreatAction(
       const starterStage = (starter.stage === "baby" || starter.stage === "grown"
         ? "duckling"
         : starter.stage) as PetStage;
-      const expRaw = hatched ? FEAST_COMPLETION_REWARD.exp : 0;
+      const baseExp = FEAST_COMPLETION_REWARD.exp + recipe.expBonus;
+      const baseStars = FEAST_COMPLETION_REWARD.stars + recipe.starsBonus;
+      const expRaw = hatched ? baseExp : 0;
 
       await tx.insert(activities).values({
         houseId: house.id,
@@ -1980,7 +2199,7 @@ export async function handleTreatAction(
         note: `${recipe.name}: ${recipe.description}`,
         photoKey: null,
         expEarned: expRaw,
-        starsEarned: FEAST_COMPLETION_REWARD.stars,
+        starsEarned: baseStars,
         createdAt: now,
       });
 
@@ -2001,7 +2220,7 @@ export async function handleTreatAction(
         { level: starter.level, exp: starter.exp, stage: starterStage },
         expRaw + (hatched ? questResult.reward.exp : 0),
       );
-      const starsEarned = FEAST_COMPLETION_REWARD.stars + questResult.reward.stars + gain.bonusStars;
+      const starsEarned = baseStars + questResult.reward.stars + gain.bonusStars;
       const evolvedTo = gain.evolved ? gain.stage : null;
 
       await tx
@@ -2034,7 +2253,19 @@ export async function handleTreatAction(
           updatedAt: now,
         })
         .where(eq(houses.id, house.id));
-      await unlockHouseMilestones(tx, house.id, ["first_feast"], now);
+      await unlockHouseMilestones(
+        tx,
+        house.id,
+        [
+          "first_feast",
+          ...progressMilestoneKeys({
+            stage: gain.stage,
+            level: gain.level,
+            longestStreak: house.longestStreak,
+          }),
+        ],
+        now,
+      );
       await touchMember(tx, memberId, now);
 
       return {
@@ -2067,6 +2298,9 @@ export async function handleTreatAction(
         .limit(1)
         .for("update");
       if (!treat) throw notFound("That treat isn't in your pantry anymore.");
+      if (treat.savedForSlug && treat.savedForSlug !== member.slug) {
+        throw badRequest("You saved that treat for your housemate!");
+      }
       treatType = treat.treatType;
       await tx
         .update(pantryTreats)
@@ -2161,6 +2395,16 @@ export async function handleTreatAction(
         updatedAt: now,
       })
       .where(eq(houses.id, house.id));
+    await unlockHouseMilestones(
+      tx,
+      house.id,
+      progressMilestoneKeys({
+        stage: gain.stage,
+        level: gain.level,
+        longestStreak: house.longestStreak,
+      }),
+      now,
+    );
     await touchMember(tx, memberId, now);
 
     const msg = firstDiscovery
@@ -2193,12 +2437,53 @@ export async function hideGift(
   now: Date = new Date(),
 ): Promise<{ gift: HiddenGiftSummaryDTO; feedback: ActionFeedback; state: RoomStateResponse }> {
   const saved = input.kind === "photo" && input.photoDataUrl ? await savePhoto(input.photoDataUrl) : null;
+  let result: {
+    gift: HiddenGiftSummaryDTO;
+    feedback: ActionFeedback;
+    otherSub: StoredPushSubscription | null;
+    memberName: string;
+  };
   try {
-    const result = await getDb().transaction(async (tx) => {
-      const { member, house } = await resolveMemberAndHouse(tx, memberId, true);
+    result = await getDb().transaction(async (tx) => {
+      const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
       const housePets = await loadHousePets(tx, house.id, true);
       const starter = findStarterPet(housePets);
       const localCycle = memberCycleDate(member, now);
+
+      const cycleStart = zonedTimeToUtc(localCycle, member.timezone, 4, 0);
+      const cycleEnd = zonedTimeToUtc(addDays(localCycle, 1), member.timezone, 4, 0);
+      const [hiddenTodayRow] = await tx
+        .select({ n: count() })
+        .from(hiddenGifts)
+        .where(
+          and(
+            eq(hiddenGifts.houseId, house.id),
+            eq(hiddenGifts.fromSlug, member.slug),
+            gte(hiddenGifts.createdAt, cycleStart),
+            lt(hiddenGifts.createdAt, cycleEnd),
+          ),
+        );
+      if ((hiddenTodayRow?.n ?? 0) >= MAX_HIDDEN_GIFTS_PER_DAY) {
+        throw conflict(
+          `You've already tucked ${MAX_HIDDEN_GIFTS_PER_DAY} surprises today. Save the next one for tomorrow!`,
+        );
+      }
+
+      const [existingInSpot] = await tx
+        .select({ id: hiddenGifts.id })
+        .from(hiddenGifts)
+        .where(
+          and(
+            eq(hiddenGifts.houseId, house.id),
+            eq(hiddenGifts.room, input.room),
+            eq(hiddenGifts.hotspotKey, input.hotspotKey),
+            isNull(hiddenGifts.foundAt),
+          ),
+        )
+        .limit(1);
+      if (existingInSpot) {
+        throw conflict("Something is already tucked in that spot!");
+      }
 
       let treatType: TreatType | null = null;
       if (input.kind === "treat" && input.treatId) {
@@ -2266,6 +2551,16 @@ export async function hideGift(
             stageSeenBy: gain.evolved ? [] : starter.stageSeenBy,
           })
           .where(eq(pets.id, starter.id));
+        await unlockHouseMilestones(
+          tx,
+          house.id,
+          progressMilestoneKeys({
+            stage: gain.stage,
+            level: gain.level,
+            longestStreak: house.longestStreak,
+          }),
+          now,
+        );
       }
 
       await tx
@@ -2278,6 +2573,7 @@ export async function hideGift(
         .where(eq(houses.id, house.id));
       await touchMember(tx, memberId, now);
 
+      const other = member.slug === "you" ? pair.partner : pair.you;
       const feedback: ActionFeedback = {
         expEarned: gain.expApplied,
         starsEarned,
@@ -2287,14 +2583,27 @@ export async function hideGift(
         completedQuests: questResult.completed.map((q) => q.title),
         message: `Surprise hidden in ${ROOMS[input.room].label}! Your housemate will spot it wiggling.`,
       };
-      return { gift: toHiddenGiftDTO(gift, member.slug), feedback };
+      return {
+        gift: toHiddenGiftDTO(gift, member.slug),
+        feedback,
+        otherSub: other?.pushSubscription ?? null,
+        memberName: member.name,
+      };
     });
-
-    return { ...result, state: await buildRoomState(memberId, now) };
   } catch (error) {
     if (saved) await deleteUploadedPhoto(saved.filename).catch(() => undefined);
     throw error;
   }
+
+  if (result.otherSub) {
+    void sendPartnerPush(result.otherSub, {
+      title: `${result.memberName} hid a surprise!`,
+      body: `Look around ${ROOMS[input.room].label} for something wiggling.`,
+      url: "/",
+    });
+  }
+
+  return { gift: result.gift, feedback: result.feedback, state: await buildRoomState(memberId, now) };
 }
 
 export async function findGift(
@@ -2339,13 +2648,18 @@ export async function findGift(
 
     const expRaw = starter.stage !== "egg" ? GIFT_FOUND_REWARD.exp : 0;
     if (gift.kind === "note" || gift.kind === "photo") {
+      // Credit the sender (falling back to finder only if sender left).
+      const sender = (gift.fromSlug === "you" ? pair.you : pair.partner) ?? member;
+      const activityNote = gift.note
+        ? `${gift.note} (found by ${member.name})`
+        : `Hidden ${gift.kind} found by ${member.name}`;
       await tx.insert(activities).values({
         houseId: house.id,
-        partnerId: member.id,
+        partnerId: sender.id,
         localCycleDate: localCycle,
         type: "gift",
         mood: "happy",
-        note: gift.note,
+        note: activityNote,
         photoKey: gift.photoKey,
         expEarned: expRaw,
         starsEarned: GIFT_FOUND_REWARD.stars,
@@ -2377,7 +2691,19 @@ export async function findGift(
         updatedAt: now,
       })
       .where(eq(houses.id, house.id));
-    await unlockHouseMilestones(tx, house.id, ["first_gift"], now);
+    await unlockHouseMilestones(
+      tx,
+      house.id,
+      [
+        "first_gift",
+        ...progressMilestoneKeys({
+          stage: gain.stage,
+          level: gain.level,
+          longestStreak: house.longestStreak,
+        }),
+      ],
+      now,
+    );
     await touchMember(tx, memberId, now);
 
     return {
@@ -2406,21 +2732,54 @@ export async function startNextChapter(
   now: Date = new Date(),
 ): Promise<{ chapter: ChapterArchiveDTO; state: RoomStateResponse }> {
   const archived = await getDb().transaction(async (tx) => {
-    const { house } = await resolveMemberAndHouse(tx, memberId, true);
+    const { pair, house } = await resolveMemberAndHouse(tx, memberId, true);
     const housePets = await loadHousePets(tx, house.id);
-    const [photoCountRow] = await tx
-      .select({ n: count() })
-      .from(activities)
-      .where(and(eq(activities.houseId, house.id), isNotNull(activities.photoKey)));
+    const [photoCountRow, chapterFeedRows] = await Promise.all([
+      tx
+        .select({ n: count() })
+        .from(activities)
+        .where(
+          and(
+            eq(activities.houseId, house.id),
+            isNotNull(activities.photoKey),
+            gte(activities.createdAt, house.chapterStartDate),
+          ),
+        ),
+      tx
+        .select({
+          partnerId: activities.partnerId,
+          localCycleDate: activities.localCycleDate,
+        })
+        .from(activities)
+        .where(
+          and(
+            eq(activities.houseId, house.id),
+            inArray(activities.type, [...FEEDING_ACTIVITY_TYPES]),
+            gte(activities.createdAt, house.chapterStartDate),
+          ),
+        )
+        .groupBy(activities.partnerId, activities.localCycleDate),
+    ]);
+
+    const youDays = new Set<string>();
+    const partnerDays = new Set<string>();
+    for (const row of chapterFeedRows) {
+      if (row.partnerId === pair.you.id) youDays.add(row.localCycleDate);
+      else if (pair.partner && row.partnerId === pair.partner.id) partnerDays.add(row.localCycleDate);
+    }
+    let chapterFullBowls = 0;
+    for (const day of youDays) {
+      if (partnerDays.has(day)) chapterFullBowls += 1;
+    }
 
     const previousWasCountdown =
       house.chapterType === "countdown" || house.chapterType === "next_trip";
     const summary = {
-      fullBowls: house.lifetimeFullBowls,
+      fullBowls: chapterFullBowls,
       streak: house.currentStreak,
       longestStreak: house.longestStreak,
       petNames: housePets.map((p) => p.name ?? SPECIES_CATALOG[p.species].label),
-      photoCount: photoCountRow?.n ?? 0,
+      photoCount: photoCountRow[0]?.n ?? 0,
       trophyKey: previousWasCountdown ? "souvenir_snow_globe" : "souvenir_golden_duck",
     };
 
@@ -2528,34 +2887,107 @@ export async function updatePushSubscription(
     .where(eq(houseMembers.id, memberId));
 }
 
-export async function deleteHouseAccount(memberId: string): Promise<{ deletedHouseId: string }> {
+export type DeleteAccountResult =
+  | { action: "delete"; deletedHouseId: string }
+  | { action: "leave"; leftHouseId: string };
+
+export async function deleteHouseAccount(
+  memberId: string,
+  options: DeleteAccountInput,
+  now: Date = new Date(),
+): Promise<DeleteAccountResult> {
   const db = getDb();
-  const [me] = await db.select().from(houseMembers).where(eq(houseMembers.id, memberId)).limit(1);
-  if (!me) throw new ApiError(401, "Please sign in again.");
+  const txResult = await db.transaction(async (tx) => {
+    const [me] = await tx.select().from(houseMembers).where(eq(houseMembers.id, memberId)).limit(1);
+    if (!me) throw new ApiError(401, "Please sign in again.");
 
-  const [activityPhotos, giftPhotos] = await Promise.all([
-    db
-      .select({ photoKey: activities.photoKey })
-      .from(activities)
-      .where(and(eq(activities.houseId, me.houseId), isNotNull(activities.photoKey))),
-    db
-      .select({ photoKey: hiddenGifts.photoKey })
-      .from(hiddenGifts)
-      .where(and(eq(hiddenGifts.houseId, me.houseId), isNotNull(hiddenGifts.photoKey))),
-  ]);
-
-  const filenames = new Set<string>();
-  const prefix = `${UPLOADS_PUBLIC_PREFIX}/`;
-  for (const row of [...activityPhotos, ...giftPhotos]) {
-    if (row.photoKey && row.photoKey.startsWith(prefix)) {
-      const name = row.photoKey.slice(prefix.length);
-      if (validatePhotoFilename(name)) filenames.add(name);
+    if (
+      !options ||
+      typeof options.passcode !== "string" ||
+      options.passcode.length === 0 ||
+      options.passcode.length > MAX_PASSCODE_LENGTH ||
+      !verifyPasscode(options.passcode, me.passcodeHash)
+    ) {
+      throw new ApiError(403, "Incorrect secret word.");
     }
+
+    const house = await loadHouse(tx, me.houseId, true);
+    const members = await tx.select().from(houseMembers).where(eq(houseMembers.houseId, house.id));
+    const other = members.find((m) => m.id !== me.id) ?? null;
+    const action = options.action ?? "delete";
+
+    if (action === "leave") {
+      if (me.slug === "you" && other) {
+        throw badRequest(
+          "As the creator, you can't leave while your housemate is still here. Delete the house instead.",
+        );
+      }
+      if (!other) {
+        throw badRequest("You're the last member in this homestead. Choose Delete House instead.");
+      }
+
+      // Reassign activity rows to the remaining creator before deleting the leaving
+      // member so ON DELETE CASCADE on activities.partner_id preserves shared photos/history.
+      await tx
+        .update(activities)
+        .set({ partnerId: other.id })
+        .where(and(eq(activities.houseId, house.id), eq(activities.partnerId, me.id)));
+
+      await tx.delete(houseMembers).where(eq(houseMembers.id, me.id));
+      await tx
+        .update(houses)
+        .set({
+          inviteToken: randomBytes(18).toString("base64url"),
+          inviteUsedAt: null,
+          revision: sql`${houses.revision} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(houses.id, house.id));
+
+      return {
+        result: { action: "leave" as const, leftHouseId: house.id },
+        filenames: [] as string[],
+      };
+    }
+
+    // action === "delete"
+    if (me.slug !== "you" && other) {
+      throw new ApiError(
+        403,
+        "Only the creator can delete the entire homestead. Choose Leave House instead.",
+      );
+    }
+
+    const [activityPhotos, giftPhotos] = await Promise.all([
+      tx
+        .select({ photoKey: activities.photoKey })
+        .from(activities)
+        .where(and(eq(activities.houseId, house.id), isNotNull(activities.photoKey))),
+      tx
+        .select({ photoKey: hiddenGifts.photoKey })
+        .from(hiddenGifts)
+        .where(and(eq(hiddenGifts.houseId, house.id), isNotNull(hiddenGifts.photoKey))),
+    ]);
+
+    const filenames = new Set<string>();
+    const prefix = `${UPLOADS_PUBLIC_PREFIX}/`;
+    for (const row of [...activityPhotos, ...giftPhotos]) {
+      if (row.photoKey && row.photoKey.startsWith(prefix)) {
+        const name = row.photoKey.slice(prefix.length);
+        if (validatePhotoFilename(name)) filenames.add(name);
+      }
+    }
+
+    await tx.delete(houses).where(eq(houses.id, house.id));
+    return {
+      result: { action: "delete" as const, deletedHouseId: house.id },
+      filenames: [...filenames],
+    };
+  });
+
+  if (txResult.filenames.length > 0) {
+    // Best-effort cleanup of stored photo blobs after DB cascade completes.
+    await Promise.allSettled(txResult.filenames.map((name) => deleteUploadedPhoto(name)));
   }
-
-  await db.delete(houses).where(eq(houses.id, me.houseId));
-
-  // Best-effort cleanup of stored photo blobs after DB cascade completes.
-  await Promise.allSettled([...filenames].map((name) => deleteUploadedPhoto(name)));
-  return { deletedHouseId: me.houseId };
+  return txResult.result;
 }

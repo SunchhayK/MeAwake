@@ -25,10 +25,12 @@ export interface WeatherFetchOptions {
   now?: number;
   timeoutMs?: number;
   ttlMs?: number;
+  failureTtlMs?: number;
   bypassCache?: boolean;
 }
 
 export const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
+export const WEATHER_FAILURE_TTL_MS = 5 * 60 * 1000;
 export const WEATHER_FETCH_TIMEOUT_MS = 2500;
 
 const MAX_CACHE_ENTRIES = 200;
@@ -71,7 +73,7 @@ const WEATHER_LABELS: Record<WeatherKind, string> = {
 };
 
 interface CacheEntry {
-  value: CityWeather;
+  value: CityWeather | null;
   expiresAt: number;
 }
 
@@ -185,9 +187,17 @@ function normalizeTempC(raw: unknown): number | null {
   return rounded === 0 ? 0 : rounded;
 }
 
+function cacheFailure(cacheKey: string, now: number, failureTtlMs: number): null {
+  if (failureTtlMs > 0) {
+    pruneCache(now);
+    weatherCache.set(cacheKey, { value: null, expiresAt: now + failureTtlMs });
+  }
+  return null;
+}
+
 /**
- * Fetches current weather for a city label using Open-Meteo with a 2.5s timeout
- * and 30-minute in-memory TTL cache. Returns null on any failure or generic city.
+ * Fetches current weather for a city label using Open-Meteo with a 2.5s timeout,
+ * 30-minute success TTL cache, and 5-minute negative TTL cache on failures.
  */
 export async function getCityWeather(
   cityLabel: string | null | undefined,
@@ -199,6 +209,7 @@ export async function getCityWeather(
 
   const now = opts.now ?? Date.now();
   const ttlMs = opts.ttlMs ?? WEATHER_CACHE_TTL_MS;
+  const failureTtlMs = opts.failureTtlMs ?? WEATHER_FAILURE_TTL_MS;
   const timeoutMs = opts.timeoutMs ?? WEATHER_FETCH_TIMEOUT_MS;
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
   const cacheKey = normalizeCityKey(trimmed);
@@ -223,13 +234,15 @@ export async function getCityWeather(
       signal: AbortSignal.timeout(timeoutMs),
       headers: { Accept: "application/json" },
     });
-    if (!geoResponse.ok) return null;
+    if (!geoResponse.ok) return cacheFailure(cacheKey, now, failureTtlMs);
 
     const geoJson = (await geoResponse.json()) as { results?: unknown };
-    if (!Array.isArray(geoJson?.results) || geoJson.results.length === 0) return null;
+    if (!Array.isArray(geoJson?.results) || geoJson.results.length === 0) {
+      return cacheFailure(cacheKey, now, failureTtlMs);
+    }
 
     const coords = pickGeocodingResult(geoJson.results as GeocodingResult[], regionHint);
-    if (!coords) return null;
+    if (!coords) return cacheFailure(cacheKey, now, failureTtlMs);
 
     const forecastUrl =
       `${FORECAST_ENDPOINT}?latitude=${encodeURIComponent(String(coords.latitude))}` +
@@ -240,13 +253,15 @@ export async function getCityWeather(
       signal: AbortSignal.timeout(timeoutMs),
       headers: { Accept: "application/json" },
     });
-    if (!forecastResponse.ok) return null;
+    if (!forecastResponse.ok) return cacheFailure(cacheKey, now, failureTtlMs);
 
     const forecastJson = (await forecastResponse.json()) as {
       current?: { temperature_2m?: unknown; weather_code?: unknown };
     };
     const weatherCode = forecastJson?.current?.weather_code;
-    if (typeof weatherCode !== "number" || !Number.isFinite(weatherCode)) return null;
+    if (typeof weatherCode !== "number" || !Number.isFinite(weatherCode)) {
+      return cacheFailure(cacheKey, now, failureTtlMs);
+    }
 
     const kind = wmoCodeToWeatherKind(weatherCode);
     const weather: CityWeather = {
@@ -261,6 +276,6 @@ export async function getCityWeather(
     weatherCache.set(cacheKey, { value: weather, expiresAt: now + ttlMs });
     return weather;
   } catch {
-    return null;
+    return cacheFailure(cacheKey, now, failureTtlMs);
   }
 }

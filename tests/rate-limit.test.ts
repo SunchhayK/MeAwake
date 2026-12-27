@@ -120,24 +120,46 @@ describe("rate-limit helper", () => {
     expect(checkRateLimit("active:key", { windowMs: 10 * 60 * 1000, now: start + 7 * 60 * 1000 }).remaining).toBe(7);
   });
 
-  it("extracts client IPs safely from proxy headers", () => {
-    expect(
-      clientIpFromHeaders(new Headers({ "x-forwarded-for": " 203.0.113.7 , 198.51.100.2 " })),
-    ).toBe("203.0.113.7");
-    expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.7:54321" }))).toBe(
-      "203.0.113.7",
-    );
-    expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "[2001:db8::1]:443" }))).toBe(
-      "2001:db8::1",
-    );
-    expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "2001:db8::5" }))).toBe(
-      "2001:db8::5",
-    );
-    expect(
-      clientIpFromHeaders(
-        new Headers({ "x-forwarded-for": "not an ip!", "x-real-ip": "198.51.100.9" }),
-      ),
-    ).toBe("198.51.100.9");
-    expect(clientIpFromHeaders(new Headers())).toBe("local");
+  it("ignores x-forwarded-for unless TRUST_PROXY=1 and falls back safely", () => {
+    const prev = process.env.TRUST_PROXY;
+    try {
+      delete process.env.TRUST_PROXY;
+      expect(
+        clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.7" })),
+      ).toBe("local");
+      expect(
+        clientIpFromHeaders(
+          new Headers({ "x-forwarded-for": "203.0.113.7", "x-real-ip": "198.51.100.9" }),
+        ),
+      ).toBe("198.51.100.9");
+      expect(clientIpFromHeaders(new Headers())).toBe("local");
+
+      process.env.TRUST_PROXY = "0";
+      expect(
+        clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.8" })),
+      ).toBe("local");
+
+      process.env.TRUST_PROXY = "1";
+      expect(
+        clientIpFromHeaders(new Headers({ "x-forwarded-for": " 203.0.113.7 , 198.51.100.2 " })),
+      ).toBe("203.0.113.7");
+      expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.7:54321" }))).toBe(
+        "203.0.113.7",
+      );
+      expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "[2001:db8::1]:443" }))).toBe(
+        "2001:db8::1",
+      );
+      expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "2001:db8::5" }))).toBe(
+        "2001:db8::5",
+      );
+      expect(
+        clientIpFromHeaders(
+          new Headers({ "x-forwarded-for": "not an ip!", "x-real-ip": "198.51.100.9" }),
+        ),
+      ).toBe("198.51.100.9");
+    } finally {
+      if (prev === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prev;
+    }
   });
 });

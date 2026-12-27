@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   WEATHER_CACHE_TTL_MS,
+  WEATHER_FAILURE_TTL_MS,
   clearWeatherCache,
   getCityWeather,
   weatherKindLabel,
@@ -129,17 +130,45 @@ describe("weather helper", () => {
     expect(requestedUrls[1]).toContain("longitude=-81.24");
   });
 
-  it("returns null gracefully on failures and does not poison the cache", async () => {
+  it("returns null gracefully and caches failures for WEATHER_FAILURE_TTL_MS", async () => {
+    const t0 = 1_700_000_000_000;
     const failingFetch = vi.fn<typeof fetch>(async () => {
       throw new Error("network down");
     });
-    expect(await getCityWeather("Tokyo", { fetchImpl: failingFetch })).toBeNull();
+    expect(WEATHER_FAILURE_TTL_MS).toBe(5 * 60 * 1000);
+    expect(await getCityWeather("Tokyo", { fetchImpl: failingFetch, now: t0 })).toBeNull();
+    expect(failingFetch).toHaveBeenCalledTimes(1);
 
+    // Within 5 minutes, null result is served from negative cache without re-fetching.
+    expect(
+      await getCityWeather("tokyo", {
+        fetchImpl: failingFetch,
+        now: t0 + WEATHER_FAILURE_TTL_MS - 1000,
+      }),
+    ).toBeNull();
+    expect(failingFetch).toHaveBeenCalledTimes(1);
+
+    // After 5 minutes, retry runs and caches the healthy lookup.
     const badStatusFetch = vi.fn<typeof fetch>(async () => jsonResponse({}, 503));
-    expect(await getCityWeather("Tokyo", { fetchImpl: badStatusFetch })).toBeNull();
+    expect(
+      await getCityWeather("Tokyo", {
+        fetchImpl: badStatusFetch,
+        now: t0 + WEATHER_FAILURE_TTL_MS + 1,
+      }),
+    ).toBeNull();
+    expect(badStatusFetch).toHaveBeenCalledTimes(1);
 
     const emptyGeoFetch = vi.fn<typeof fetch>(async () => jsonResponse({ results: [] }));
-    expect(await getCityWeather("Tokyo", { fetchImpl: emptyGeoFetch })).toBeNull();
+    expect(
+      await getCityWeather("Kyoto", { fetchImpl: emptyGeoFetch, now: t0 }),
+    ).toBeNull();
+    expect(
+      await getCityWeather("Kyoto", {
+        fetchImpl: emptyGeoFetch,
+        now: t0 + WEATHER_FAILURE_TTL_MS - 1,
+      }),
+    ).toBeNull();
+    expect(emptyGeoFetch).toHaveBeenCalledTimes(1);
 
     const missingCodeFetch = vi.fn<typeof fetch>(async (input) => {
       if (String(input).includes("geocoding-api.open-meteo.com")) {
@@ -147,7 +176,7 @@ describe("weather helper", () => {
       }
       return jsonResponse({ current: { temperature_2m: 22 } });
     });
-    expect(await getCityWeather("Tokyo", { fetchImpl: missingCodeFetch })).toBeNull();
+    expect(await getCityWeather("Osaka", { fetchImpl: missingCodeFetch, now: t0 })).toBeNull();
 
     const healthyFetch = vi.fn<typeof fetch>(async (input) => {
       if (String(input).includes("geocoding-api.open-meteo.com")) {
@@ -155,13 +184,16 @@ describe("weather helper", () => {
       }
       return jsonResponse({ current: { temperature_2m: 21.3, weather_code: 0 } });
     });
-    const ok = await getCityWeather("Tokyo", { fetchImpl: healthyFetch, now: 1_700_000_000_000 });
+    const ok = await getCityWeather("Tokyo", {
+      fetchImpl: healthyFetch,
+      now: t0 + WEATHER_FAILURE_TTL_MS * 2 + 10,
+    });
     expect(ok).toEqual({
       cityLabel: "Tokyo",
       kind: "clear",
       tempC: 21,
       label: "Clear",
-      fetchedAt: new Date(1_700_000_000_000).toISOString(),
+      fetchedAt: new Date(t0 + WEATHER_FAILURE_TTL_MS * 2 + 10).toISOString(),
     });
   });
 });

@@ -255,7 +255,6 @@ async function seedDemo(): Promise<void> {
       // Unplaced extra souvenirs & decor in inventory
       { houseId: house.id, itemKey: "souvenir_snow_globe", isEquipped: false, unlockedAt: new Date(now.getTime() - 40 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "souvenir_metro_ticket", isEquipped: false, unlockedAt: new Date(now.getTime() - 10 * MS_PER_DAY) },
-      { houseId: house.id, itemKey: "decor_plushie", isEquipped: false, unlockedAt: chapterStartDate },
       { houseId: house.id, itemKey: "decor_armchair", isEquipped: false, unlockedAt: new Date(now.getTime() - 28 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "decor_tea_set", isEquipped: false, unlockedAt: new Date(now.getTime() - 22 * MS_PER_DAY) },
       // 2F Loft
@@ -269,17 +268,17 @@ async function seedDemo(): Promise<void> {
       { houseId: house.id, itemKey: "decor_floatie", isEquipped: true, placedRoom: "garden", placedSlot: "pond", unlockedAt: new Date(now.getTime() - 36 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "decor_windchime", isEquipped: true, placedRoom: "garden", placedSlot: "wall_left", unlockedAt: new Date(now.getTime() - 32 * MS_PER_DAY) },
       // 1F Courtyard
-      { houseId: house.id, itemKey: "decor_corgi_cushion", isEquipped: true, placedRoom: "courtyard", placedSlot: "floor_lawn", unlockedAt: new Date(now.getTime() - 14 * MS_PER_DAY) },
+      { houseId: house.id, itemKey: "decor_plushie", isEquipped: true, placedRoom: "courtyard", placedSlot: "floor_lawn", unlockedAt: chapterStartDate },
       { houseId: house.id, itemKey: "decor_picnic_basket", isEquipped: true, placedRoom: "courtyard", placedSlot: "floor_porch", unlockedAt: new Date(now.getTime() - 16 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "decor_picnic_blanket", isEquipped: true, placedRoom: "courtyard", placedSlot: "rug", unlockedAt: new Date(now.getTime() - 19 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "decor_paper_lanterns", isEquipped: true, placedRoom: "courtyard", placedSlot: "wall_fence_left", unlockedAt: new Date(now.getTime() - 11 * MS_PER_DAY) },
       // 2F Kitchen
       { houseId: house.id, itemKey: "decor_herb_box", isEquipped: true, placedRoom: "kitchen", placedSlot: "floor_left", unlockedAt: new Date(now.getTime() - 21 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "decor_tea_kettle", isEquipped: true, placedRoom: "kitchen", placedSlot: "floor_right", unlockedAt: new Date(now.getTime() - 24 * MS_PER_DAY) },
-      // 3F Observatory
-      { houseId: house.id, itemKey: "decor_telescope", isEquipped: true, placedRoom: "observatory", placedSlot: "floor_left", unlockedAt: new Date(now.getTime() - 13 * MS_PER_DAY) },
+      // 3F Observatory (uses built-in observatory telescope instead of placing a duplicate decor_telescope)
       { houseId: house.id, itemKey: "decor_moon_lantern", isEquipped: true, placedRoom: "observatory", placedSlot: "wall_railing", unlockedAt: new Date(now.getTime() - 9 * MS_PER_DAY) },
       { houseId: house.id, itemKey: "decor_star_rug", isEquipped: true, placedRoom: "observatory", placedSlot: "rug", unlockedAt: new Date(now.getTime() - 7 * MS_PER_DAY) },
+      { houseId: house.id, itemKey: "decor_corgi_cushion", isEquipped: true, placedRoom: "observatory", placedSlot: "floor_front", unlockedAt: new Date(now.getTime() - 14 * MS_PER_DAY) },
     ]);
 
     await unlockHouseMilestones(
