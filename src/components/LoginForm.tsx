@@ -1,24 +1,45 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { CoupleState, Partner } from "@/db/schema";
-import { apiRequest, errorMessage } from "./api-client";
+import type { HouseRelationshipType, PartnerSlug, StoredPetStage } from "@/lib/api-types";
+import { ApiRequestError, apiRequest, errorMessage } from "./api-client";
+import { relationshipLabel } from "./invite-ui";
 import { ErrorNote, PixelButton, PixelStyles, inputClass } from "./pixel-ui";
 
-type Slug = Partner["slug"];
-
-/** Display-only partner fields; the login page never sends hashes or push data. */
-export type LoginPartner = Pick<Partner, "slug" | "name" | "cityLabel" | "timezone" | "awakeStatus"> & {
-  /** Resolved on the server from the partner's `avatarKey`. */
+/** Display-only member fields; the login page never sends hashes or push data. */
+export interface LoginPartner {
+  slug: PartnerSlug;
+  name: string;
+  cityLabel: string;
+  timezone: string;
+  awakeStatus: "awake" | "asleep";
   avatarSrc: string;
-};
-export type LoginPet = Pick<CoupleState, "petName" | "petStage" | "petLevel" | "currentStreak">;
+}
 
-const PARTNER_LOOK: Record<Slug, { selected: string; badge: string }> = {
+export interface LoginPet {
+  petName: string | null;
+  petStage: StoredPetStage;
+  petLevel: number;
+  currentStreak: number;
+}
+
+export interface LoginHouse {
+  id: string;
+  houseName: string;
+  relationshipType: HouseRelationshipType;
+  members: { you: LoginPartner; partner: LoginPartner | null };
+  invitedPartner: { name: string; avatarSrc: string } | null;
+  pet: LoginPet;
+}
+
+const PARTNER_LOOK: Record<PartnerSlug, { selected: string; badge: string }> = {
   you: { selected: "bg-[#E3EFE0]", badge: "bg-sage-mist" },
   partner: { selected: "bg-butter", badge: "bg-[#FCEFC2]" },
 };
+
+const DUCK_STAGES = new Set(["egg", "duckling", "young", "teen", "adult"]);
 
 const SPARKLES: { left: string; top: string; size: string; delay: string; color: string }[] = [
   { left: "14%", top: "18%", size: "text-[12px]", delay: "0s", color: "text-yolk" },
@@ -29,6 +50,11 @@ const SPARKLES: { left: string; top: string; size: string; delay: string; color:
   { left: "8%", top: "70%", size: "text-[9px]", delay: "1s", color: "text-sage-deep" },
 ];
 
+function petHeroSrc(stage: StoredPetStage): string {
+  const safe = DUCK_STAGES.has(stage) ? stage : "duckling";
+  return `/assets/duck/${safe}-idle.png`;
+}
+
 function petGreeting(pet: LoginPet): string {
   if (pet.petStage === "egg") return "Your little egg is keeping warm";
   if (pet.petName) return `${pet.petName} is waiting in the room!`;
@@ -37,7 +63,12 @@ function petGreeting(pet: LoginPet): string {
 
 function localTime(now: Date, timeZone: string): string {
   try {
-    return new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(now);
   } catch {
     return "--:--";
   }
@@ -59,7 +90,9 @@ function PartnerAvatar({ src, name }: { src: string; name: string }) {
   const ref = useRef<HTMLImageElement>(null);
   const [broken, setBroken] = useState(false);
   useEffect(() => {
-    // The image may fail before hydration attaches onError, so check once mounted too.
+    setBroken(false);
+  }, [src]);
+  useEffect(() => {
     const img = ref.current;
     if (img?.complete && img.naturalWidth === 0) setBroken(true);
   }, [src]);
@@ -70,52 +103,116 @@ function PartnerAvatar({ src, name }: { src: string; name: string }) {
       </span>
     );
   }
-  return <img ref={ref} src={src} alt="" className="pixelated h-full w-full object-cover" onError={() => setBroken(true)} />;
+  return (
+    <img
+      ref={ref}
+      src={src}
+      alt=""
+      className="pixelated h-full w-full object-cover"
+      onError={() => setBroken(true)}
+    />
+  );
 }
 
 export function LoginForm({
+  houses,
+  initialHouseId = null,
   initialSlug,
-  partners,
-  invitedPartner,
-  pet,
+  restricted = false,
 }: {
-  initialSlug: Slug;
-  /** `partner` is null until Partner 2 redeems their invite link. */
-  partners: { you: LoginPartner; partner: LoginPartner | null };
-  /** Shown as a waiting card while Partner 2 hasn't joined yet. */
-  invitedPartner: { name: string; avatarSrc: string } | null;
-  pet: LoginPet;
+  houses: LoginHouse[];
+  initialHouseId?: string | null;
+  initialSlug: PartnerSlug;
+  restricted?: boolean;
 }) {
   const router = useRouter();
   const now = useNow();
-  const [slug, setSlug] = useState<Slug>(initialSlug === "partner" && partners.partner ? "partner" : "you");
+
+  const initialHouse =
+    (initialHouseId ? houses.find((h) => h.id === initialHouseId) : undefined) ?? houses[0] ?? null;
+
+  const [houseId, setHouseId] = useState<string>(initialHouse?.id ?? "");
+  const [slug, setSlug] = useState<PartnerSlug>(
+    initialSlug === "partner" && initialHouse?.members.partner ? "partner" : "you",
+  );
   const [passcode, setPasscode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rateLimited, setRateLimited] = useState(false);
 
-  const selected = (slug === "partner" ? partners.partner : null) ?? partners.you;
-  const ordered = partners.partner ? [partners.you, partners.partner] : [partners.you];
+  const selectedHouse = houses.find((h) => h.id === houseId) ?? houses[0] ?? null;
+
+  if (!selectedHouse) {
+    return (
+      <main className="flex min-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom))] items-center justify-center px-4 py-8">
+        <PixelStyles />
+        <div className="flex w-full max-w-[390px] flex-col items-center gap-3 rounded-[22px] border-2 border-ink bg-[#F4F7EF] px-5 pt-6 pb-5 text-center shadow-[0_5px_0_var(--color-ink)]">
+          <img src="/assets/duck/egg-idle.png" alt="" className="pixelated h-24 w-24" />
+          <h1 className="font-pixel text-[15px] leading-snug">Homestead list hidden</h1>
+          <p className="text-[12px] font-bold leading-snug text-ink/65">
+            {restricted
+              ? "There are more than 5 houses on this server, so the public house picker is turned off."
+              : "No homesteads are ready yet. Start your first one!"}
+          </p>
+          <Link
+            href="/onboarding"
+            className="mt-1 w-full rounded-[11px] border-[1.5px] border-ink bg-butter py-2.5 text-center font-pixel text-[13px] shadow-[0_2px_0_var(--color-ink)] active:translate-y-[2px] active:shadow-none"
+          >
+            Start a new homestead
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  const selected =
+    (slug === "partner" ? selectedHouse.members.partner : null) ?? selectedHouse.members.you;
+  const ordered = selectedHouse.members.partner
+    ? [selectedHouse.members.you, selectedHouse.members.partner]
+    : [selectedHouse.members.you];
+  const pet = selectedHouse.pet;
   const hatched = pet.petStage !== "egg";
 
-  const choose = (next: Slug) => {
+  const chooseHouse = (nextHouse: LoginHouse) => {
+    setHouseId(nextHouse.id);
+    setSlug((prev) => (prev === "partner" && nextHouse.members.partner ? "partner" : "you"));
+    setPasscode("");
+    setError(null);
+    setRateLimited(false);
+  };
+
+  const chooseMember = (next: PartnerSlug) => {
     setSlug(next);
     setError(null);
+    setRateLimited(false);
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!passcode) {
+      setRateLimited(false);
       setError(`Type your secret word first, ${selected.name}.`);
       return;
     }
     setBusy(true);
     setError(null);
+    setRateLimited(false);
     try {
-      await apiRequest("/api/auth/login", "POST", { slug: selected.slug, passcode });
+      await apiRequest("/api/auth/login", "POST", {
+        houseId: selectedHouse.id,
+        slug: selected.slug,
+        passcode,
+      });
       router.replace("/");
       router.refresh();
     } catch (err) {
-      setError(errorMessage(err));
+      if (err instanceof ApiRequestError && err.status === 429) {
+        setRateLimited(true);
+        setError(err.message || "Too many tries right now. Take a short breather and try again.");
+      } else {
+        setRateLimited(false);
+        setError(errorMessage(err));
+      }
       setBusy(false);
     }
   };
@@ -123,7 +220,7 @@ export function LoginForm({
   return (
     <main className="flex min-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom))] items-center justify-center px-4 py-8">
       <PixelStyles />
-      <div className="w-full max-w-[380px] animate-[mw-pop-in_.4s_ease-out] rounded-[22px] border-2 border-ink bg-[#F4F7EF] shadow-[0_5px_0_var(--color-ink)]">
+      <div className="w-full max-w-[395px] animate-[mw-pop-in_.4s_ease-out] rounded-[22px] border-2 border-ink bg-[#F4F7EF] shadow-[0_5px_0_var(--color-ink)]">
         <div className="relative flex flex-col items-center overflow-hidden rounded-t-[20px] border-b-2 border-ink bg-sage-mist px-5 pt-5 pb-4">
           {SPARKLES.map((s, i) => (
             <span
@@ -137,10 +234,12 @@ export function LoginForm({
           ))}
           <div className="relative">
             <img
-              src={`/assets/duck/${pet.petStage}-idle.png`}
+              src={petHeroSrc(pet.petStage)}
               alt={hatched ? `${pet.petName ?? "Your duck"}, a pixel ${pet.petStage} duck` : "A warm pixel egg"}
               className={`pixelated relative z-10 h-28 w-28 ${
-                hatched ? "animate-[mw-bob_2.4s_ease-in-out_infinite]" : "animate-[mw-wobble_3.2s_ease-in-out_infinite]"
+                hatched
+                  ? "animate-[mw-bob_2.4s_ease-in-out_infinite]"
+                  : "animate-[mw-wobble_3.2s_ease-in-out_infinite]"
               }`}
             />
             <span
@@ -148,30 +247,70 @@ export function LoginForm({
               className="absolute bottom-1 left-1/2 h-2.5 w-16 -translate-x-1/2 rounded-[50%] bg-sage-deep/30"
             />
           </div>
-          <h1 className="mt-1 text-balance text-center font-pixel text-[15px] leading-snug">{petGreeting(pet)}</h1>
+          <h1 className="mt-1 text-balance text-center font-pixel text-[15px] leading-snug">
+            {petGreeting(pet)}
+          </h1>
           {hatched && pet.currentStreak > 0 ? (
             <p className="mt-1.5 inline-flex items-center gap-1 rounded-full border-[1.5px] border-ink bg-[#FFFDF5] px-2 py-0.5 text-[11px] font-extrabold leading-tight shadow-[0_1.5px_0_var(--color-ink)]">
               Lv. {pet.petLevel} · <span aria-hidden="true">🔥</span>
               <span className="sr-only">streak of</span> {pet.currentStreak}d streak
             </p>
           ) : null}
-          <p className="mt-1.5 text-center text-[11px] font-bold text-ink/60">MeAwake · one cozy duck, two timezones</p>
+          <p className="mt-1.5 text-center text-[11px] font-bold text-ink/60">
+            {selectedHouse.houseName} · {relationshipLabel(selectedHouse.relationshipType)}
+          </p>
         </div>
 
         <form onSubmit={submit} className="flex flex-col gap-3 px-5 pt-4 pb-5">
+          {houses.length > 1 ? (
+            <fieldset>
+              <legend className="mb-1.5 text-[12px] font-extrabold text-ink/75">Choose your homestead</legend>
+              <div className="flex flex-col gap-1.5">
+                {houses.map((house) => {
+                  const active = house.id === selectedHouse.id;
+                  return (
+                    <button
+                      key={house.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => chooseHouse(house)}
+                      className={`flex items-center justify-between gap-2 rounded-[12px] border-2 px-3 py-2 text-left transition-[transform,background-color] duration-75 active:translate-y-[1px] ${
+                        active
+                          ? "border-ink bg-butter shadow-[0_2px_0_var(--color-ink)]"
+                          : "border-ink/30 bg-[#FFFDF5] text-ink/70 hover:border-ink/55"
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-[13px] font-black text-ink">
+                          {house.houseName}
+                        </span>
+                        <span className="block text-[10.5px] font-bold text-ink/60">
+                          {relationshipLabel(house.relationshipType)} · {house.members.partner ? "2 members" : "1 member + invite"}
+                        </span>
+                      </span>
+                      <span className="shrink-0 rounded-full border border-ink/40 bg-[#FFFDF5] px-2 py-0.5 text-[10px] font-extrabold tabular-nums">
+                        {house.pet.petStage === "egg" ? "🥚 Egg" : `Lv. ${house.pet.petLevel}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
+          ) : null}
+
           <fieldset>
             <legend className="mb-2 text-[12px] font-extrabold text-ink/75">Who&apos;s visiting?</legend>
             <div className="grid grid-cols-2 gap-2.5">
-              {ordered.map((partner) => {
-                const active = selected.slug === partner.slug;
-                const look = PARTNER_LOOK[partner.slug];
-                const awake = partner.awakeStatus === "awake";
+              {ordered.map((member) => {
+                const active = selected.slug === member.slug;
+                const look = PARTNER_LOOK[member.slug];
+                const awake = member.awakeStatus === "awake";
                 return (
                   <button
-                    key={partner.slug}
+                    key={member.slug}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => choose(partner.slug)}
+                    onClick={() => chooseMember(member.slug)}
                     className={`relative flex min-w-0 flex-col items-center gap-1 rounded-[16px] border-2 px-2 pt-3 pb-2.5 transition-[transform,box-shadow,background-color] duration-75 active:translate-y-[2px] active:shadow-none ${
                       active
                         ? `border-ink ${look.selected} shadow-[0_3px_0_var(--color-ink)]`
@@ -188,38 +327,48 @@ export function LoginForm({
                     ) : null}
                     <span
                       className={`grid h-16 w-16 place-items-center overflow-hidden rounded-full border-2 ${
-                        active ? `border-ink ${look.badge} animate-[mw-hop_.55s_ease-out]` : "border-ink/30 bg-[#F4F1E6] opacity-80"
+                        active
+                          ? `border-ink ${look.badge} animate-[mw-hop_.55s_ease-out]`
+                          : "border-ink/30 bg-[#F4F1E6] opacity-80"
                       }`}
                     >
-                      <PartnerAvatar src={partner.avatarSrc} name={partner.name} />
+                      <PartnerAvatar src={member.avatarSrc} name={member.name} />
                     </span>
                     <span className="w-full truncate text-center text-[16px] font-black leading-tight text-ink">
-                      {partner.name}
+                      {member.name}
                     </span>
                     <span className="text-[11px] font-bold tabular-nums opacity-80">
-                      {partner.cityLabel} · {now ? localTime(now, partner.timezone) : "--:--"}
+                      {member.cityLabel} · {now ? localTime(now, member.timezone) : "--:--"}
                     </span>
                     <span className="inline-flex items-center gap-1 text-[10px] font-extrabold opacity-75">
                       <span
                         aria-hidden="true"
-                        className={`h-[7px] w-[7px] rounded-full border border-ink/50 ${awake ? "bg-sage-deep" : "bg-honey/60"}`}
+                        className={`h-[7px] w-[7px] rounded-full border border-ink/50 ${
+                          awake ? "bg-sage-deep" : "bg-honey/60"
+                        }`}
                       />
                       {awake ? "Awake" : "Resting"}
                     </span>
                   </button>
                 );
               })}
-              {invitedPartner ? (
+              {selectedHouse.invitedPartner ? (
                 <div
                   role="note"
                   className="flex min-w-0 flex-col items-center gap-1 rounded-[16px] border-2 border-dashed border-ink/40 bg-[#FFFDF5]/70 px-2 pt-3 pb-2.5 text-center text-ink/60"
                 >
                   <span className="grid h-16 w-16 place-items-center overflow-hidden rounded-full border-2 border-dashed border-ink/35 bg-[#F4F1E6]">
-                    <img src={invitedPartner.avatarSrc} alt="" className="pixelated h-full w-full object-cover opacity-45 grayscale" />
+                    <img
+                      src={selectedHouse.invitedPartner.avatarSrc}
+                      alt=""
+                      className="pixelated h-full w-full object-cover opacity-45 grayscale"
+                    />
                   </span>
-                  <span className="w-full truncate text-[14px] font-black leading-tight text-ink/70">{invitedPartner.name}</span>
+                  <span className="w-full truncate text-[14px] font-black leading-tight text-ink/70">
+                    {selectedHouse.invitedPartner.name}
+                  </span>
                   <span className="text-[10px] font-bold leading-snug">
-                    Waiting for {invitedPartner.name} to open their invite link...
+                    Waiting for {selectedHouse.invitedPartner.name} to open their invite link...
                   </span>
                 </div>
               ) : null}
@@ -241,11 +390,35 @@ export function LoginForm({
             />
           </div>
 
-          <PixelButton type="submit" tone="butter" className="truncate px-3 py-2.5 font-pixel text-[14px]" disabled={busy}>
+          <PixelButton
+            type="submit"
+            tone="butter"
+            className="truncate px-3 py-2.5 font-pixel text-[14px]"
+            disabled={busy}
+          >
             {busy ? "Opening the door…" : `Come on in, ${selected.name}`}
           </PixelButton>
-          <ErrorNote message={error} />
 
+          {rateLimited && error ? (
+            <p
+              role="alert"
+              className="rounded-xl border-2 border-ink bg-[#FFF1C2] px-3 py-2 text-xs font-extrabold leading-snug text-ink shadow-[0_2px_0_var(--color-ink)]"
+            >
+              <span aria-hidden="true">⏳ </span>
+              The door needs a short breather! {error}
+            </p>
+          ) : (
+            <ErrorNote message={error} />
+          )}
+
+          <div className="mt-1 border-t border-dashed border-ink/25 pt-3 text-center">
+            <Link
+              href="/onboarding"
+              className="text-[11.5px] font-extrabold text-ink/70 underline decoration-ink/40 underline-offset-2 hover:text-ink"
+            >
+              Start a new homestead
+            </Link>
+          </div>
         </form>
       </div>
     </main>
