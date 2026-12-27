@@ -27,7 +27,7 @@ services:
       - tools
     env_file:
       - .env
-    command: ["npm", "run", "db:push"]
+    command: ["npm", "run", "db:migrate:safe"]
     networks:
       - ruined_default
 

@@ -26,3 +26,6 @@ coverage/
 # user photo uploads (local Phase 1 storage)
 /public/uploads/*
 !/public/uploads/.gitkeep
+
+# pre-deploy database backups
+/backups/
