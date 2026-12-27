@@ -1,41 +1,90 @@
 "use client";
 
 import { useState } from "react";
-import type { MutationResponse, RoomItemDTO, RoomStateResponse, ShopRequest } from "@/lib/api-types";
-import { ROOMS, effectivePlacement } from "@/lib/room-slots";
+import type {
+  MutationResponse,
+  PetDTO,
+  RoomItemDTO,
+  RoomStateResponse,
+  ShopRequest,
+} from "@/lib/api-types";
+import { SPECIES_CATALOG } from "@/lib/pets";
+import { ROOMS, WINGS, effectivePlacement } from "@/lib/room-slots";
 import { apiRequest, errorMessage } from "./api-client";
 import { ErrorNote, PixelButton } from "./pixel-ui";
+import { playTap } from "./sound-fx";
+import { petSpritePath } from "./sprite-layout";
 
 type ShopAction = "buy" | "equip" | "unequip";
 
 const SECTIONS: { category: RoomItemDTO["category"]; title: string; blurb: string }[] = [
-  { category: "hat", title: "Hats & Accessories", blurb: "Dress up your duck. Scarves stack with hats!" },
-  { category: "souvenir", title: "Montreal Souvenirs", blurb: "Shelf treasures. Some unlock free every 30 days." },
-  { category: "furniture", title: "Room Decorations", blurb: "Place items on any floor in Decorate Mode." },
+  {
+    category: "hat",
+    title: "Hats & Accessories",
+    blurb: "Pick which companion tries things on! Neckwear stacks with hats.",
+  },
+  {
+    category: "souvenir",
+    title: "Keepsake Souvenirs",
+    blurb: "Shelf treasures for any cozy home. Some unlock free as milestones roll in.",
+  },
+  {
+    category: "furniture",
+    title: "Room Decorations",
+    blurb: "Place items across both wings & all 6 rooms in Decorate Mode.",
+  },
 ];
+
+function petShortName(pet: PetDTO): string {
+  const trimmed = pet.name?.trim();
+  if (trimmed) return trimmed.split(/\s+/)[0] || trimmed;
+  if (pet.species === "duck" && pet.stage === "egg") return "Egg";
+  return SPECIES_CATALOG[pet.species].label;
+}
 
 export function ShopTab({
   room,
+  selectedPetId,
+  onSelectPet,
   onMutation,
   onAuthError,
   onStartDecorateForItem,
   onOpenDecorate,
 }: {
   room: RoomStateResponse;
+  selectedPetId?: string | null;
+  onSelectPet?: (petId: string) => void;
   onMutation: (res: MutationResponse) => void;
   onAuthError: (e: unknown) => boolean;
   onStartDecorateForItem?: (item: RoomItemDTO) => void;
   onOpenDecorate?: () => void;
 }) {
+  const [localPetId, setLocalPetId] = useState<string | null>(selectedPetId ?? null);
+  const effectiveSelectedId = onSelectPet ? (selectedPetId ?? localPetId) : (localPetId ?? selectedPetId);
+  const targetPet =
+    room.pets.find((p) => p.id === effectiveSelectedId) ??
+    room.pets.find((p) => p.stage !== "egg") ??
+    room.pets[0] ??
+    null;
+
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const stars = room.couple.starsBalance;
+
+  const pickTargetPet = (petId: string) => {
+    playTap();
+    setLocalPetId(petId);
+    onSelectPet?.(petId);
+  };
 
   const act = async (item: RoomItemDTO, action: ShopAction) => {
     setPending(`${item.itemKey}:${action}`);
     setError(null);
     try {
-      const body: ShopRequest = { itemKey: item.itemKey, action };
+      const body: ShopRequest =
+        item.category === "hat" && targetPet
+          ? { itemKey: item.itemKey, action, petId: targetPet.id }
+          : { itemKey: item.itemKey, action };
       const res = await apiRequest<MutationResponse>("/api/shop", "POST", body);
       onMutation(res);
     } catch (e) {
@@ -76,14 +125,53 @@ export function ShopTab({
               {section.title}
             </h2>
             <p className="mb-2 text-[11px] font-semibold text-ink/60">{section.blurb}</p>
+
+            {/* Target Pet Selector Strip inside Hats & Accessories */}
+            {section.category === "hat" && room.pets.length > 0 ? (
+              <div
+                className="mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-1 mw-scroll-none"
+                role="group"
+                aria-label="Choose pet to dress up"
+              >
+                {room.pets.map((pet) => {
+                  const active = targetPet?.id === pet.id;
+                  const short = petShortName(pet);
+                  return (
+                    <button
+                      key={pet.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => pickTargetPet(pet.id)}
+                      className={`flex shrink-0 items-center gap-1.5 rounded-[11px] border-[1.5px] border-ink px-2 py-1 text-left transition active:translate-y-[2px] active:shadow-none ${
+                        active
+                          ? "bg-butter shadow-[0_2px_0_var(--color-ink)]"
+                          : "bg-[#FFFDF5] shadow-[0_2px_0_var(--color-ink)] hover:bg-[#FFF5D6]"
+                      }`}
+                    >
+                      <img
+                        src={petSpritePath(pet.species, pet.coat, pet.stage, "idle")}
+                        alt={short}
+                        draggable={false}
+                        className="pixelated h-7 w-7 shrink-0 rounded-[6px] bg-sage-mist"
+                      />
+                      <span className="max-w-[66px] truncate text-[11px] font-extrabold text-ink">
+                        {short}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
             <ul className="grid grid-cols-2 gap-2.5">
               {items.map((item) => (
                 <li key={item.id}>
                   <ShopCard
                     item={item}
+                    pets={room.pets}
+                    targetPet={targetPet}
                     stars={stars}
                     pending={pending}
-                    stageIsEgg={room.couple.petStage === "egg"}
                     onAct={(a) => void act(item, a)}
                     onPlaceInRoom={
                       onStartDecorateForItem ? () => onStartDecorateForItem(item) : undefined
@@ -101,16 +189,18 @@ export function ShopTab({
 
 function ShopCard({
   item,
+  pets,
+  targetPet,
   stars,
   pending,
-  stageIsEgg,
   onAct,
   onPlaceInRoom,
 }: {
   item: RoomItemDTO;
+  pets: PetDTO[];
+  targetPet: PetDTO | null;
   stars: number;
   pending: string | null;
-  stageIsEgg: boolean;
   onAct: (action: ShopAction) => void;
   onPlaceInRoom?: () => void;
 }) {
@@ -119,8 +209,32 @@ function ShopCard({
   const affordable = stars >= item.price;
   const isHat = item.category === "hat";
   const isFurniture = item.category === "furniture";
+  const targetIsEgg = Boolean(targetPet && targetPet.species === "duck" && targetPet.stage === "egg");
+  const targetLabel = targetPet ? petShortName(targetPet) : "pet";
+
+  // Resolve exact pets wearing this hat/accessory
+  const wearerIds = new Set<string>(item.equippedPetIds ?? []);
+  const wearers = isHat
+    ? pets.filter(
+        (p) =>
+          p.equippedHeadKey === item.itemKey ||
+          p.equippedNeckKey === item.itemKey ||
+          wearerIds.has(p.id),
+      )
+    : [];
+  const wornByTarget = Boolean(
+    isHat && targetPet && wearers.some((p) => p.id === targetPet.id),
+  );
+  const wearerSummary =
+    wearers.length > 0 ? wearers.map((p) => petShortName(p)).join(", ") : null;
+
+  // Resolve placement across BOTH wings
   const placement = effectivePlacement(item);
-  const placedRoomLabel = placement ? ROOMS[placement.room].label : null;
+  const placedRoomMeta = placement ? ROOMS[placement.room] : null;
+  const placedWingShort = placedRoomMeta ? WINGS[placedRoomMeta.wing].shortLabel : null;
+  const placedLabel = placedRoomMeta
+    ? `${placedWingShort} · ${placedRoomMeta.label}`
+    : null;
 
   let button: {
     label: string;
@@ -136,9 +250,25 @@ function ShopCard({
       disabled: !affordable,
       onClick: () => onAct("buy"),
     };
+  } else if (isHat) {
+    if (wornByTarget) {
+      button = {
+        label: `Remove (${targetLabel})`,
+        tone: "cream",
+        disabled: false,
+        onClick: () => onAct("unequip"),
+      };
+    } else {
+      button = {
+        label: `Wear on ${targetLabel}`,
+        tone: "sage",
+        disabled: targetIsEgg,
+        onClick: () => onAct("equip"),
+      };
+    }
   } else if (item.isEquipped && (!isFurniture || placement)) {
     button = {
-      label: isHat ? "Remove" : "Put away",
+      label: "Put away",
       tone: "cream",
       disabled: false,
       onClick: () => onAct("unequip"),
@@ -152,17 +282,19 @@ function ShopCard({
     };
   } else {
     button = {
-      label: isHat ? "Wear" : "Place",
+      label: "Place",
       tone: "sage",
-      disabled: isHat && stageIsEgg,
+      disabled: false,
       onClick: () => onAct("equip"),
     };
   }
 
+  const cardHighlighted = isHat ? wornByTarget : item.isEquipped;
+
   return (
     <div
       className={`flex h-full flex-col items-center rounded-[14px] border-2 border-ink px-2 pt-2 pb-2.5 shadow-[0_2px_0_var(--color-ink)] ${
-        item.isEquipped ? "bg-butter" : "bg-[#FFFDF5]"
+        cardHighlighted ? "bg-butter" : "bg-[#FFFDF5]"
       }`}
     >
       <div className="relative grid aspect-square w-[72%] place-items-center rounded-[12px] bg-sage-mist">
@@ -172,9 +304,13 @@ function ShopCard({
           draggable={false}
           className={`pixelated h-full w-full ${item.unlocked ? "" : "opacity-75 grayscale-[.35]"}`}
         />
-        {item.isEquipped ? (
+        {isHat && wearers.length > 0 ? (
           <span className="absolute -top-1.5 -right-1.5 rounded-md border-[1.5px] border-ink bg-sage px-1 text-[9px] font-black">
-            {isHat ? "WORN" : "PLACED"}
+            {wornByTarget ? "WORN" : `ON ${wearers.length}`}
+          </span>
+        ) : !isHat && item.isEquipped ? (
+          <span className="absolute -top-1.5 -right-1.5 rounded-md border-[1.5px] border-ink bg-sage px-1 text-[9px] font-black">
+            PLACED
           </span>
         ) : item.unlocked ? (
           <span className="absolute -top-1.5 -right-1.5 rounded-md border-[1.5px] border-ink bg-cream px-1 text-[9px] font-black">
@@ -184,14 +320,22 @@ function ShopCard({
       </div>
       <p className="mt-1.5 text-center text-[12px] leading-tight font-extrabold">{item.name}</p>
       <p className="mb-2 text-center text-[10px] font-bold text-ink/55">
-        {placedRoomLabel ? `Placed in ${placedRoomLabel}` : item.unlocked ? "Unlocked" : `★ ${item.price}`}
+        {isHat && wearerSummary
+          ? `Worn by ${wearerSummary}`
+          : placedLabel
+            ? placedLabel
+            : item.unlocked
+              ? isHat && item.slot === "neck"
+                ? "Neckwear · Unlocked"
+                : "Unlocked"
+              : `★ ${item.price}`}
       </p>
       <PixelButton
         tone={button.tone}
         className="mt-auto w-full py-1.5 text-[11px]"
         onClick={button.onClick}
         disabled={button.disabled || anyBusy}
-        title={button.disabled && isHat && stageIsEgg ? "Hatch the egg first!" : undefined}
+        title={button.disabled && isHat && targetIsEgg ? "Hatch the egg first!" : undefined}
       >
         {busy ? "…" : button.label}
       </PixelButton>

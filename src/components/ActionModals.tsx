@@ -27,6 +27,10 @@ export function moodEmoji(mood: string | null): string | null {
   return MOODS.find((m) => m.key === mood)?.emoji ?? null;
 }
 
+function otherPartner(room: RoomStateResponse) {
+  return room.currentPartner.slug === "you" ? room.partners.partner : room.partners.you;
+}
+
 export function ActionModals({ open, room, onClose, onMutation }: Props) {
   return (
     <>
@@ -66,7 +70,7 @@ function useSubmit(onDone: (res: MutationResponse) => void) {
 }
 
 function RewardHint({ text }: { text: string }) {
-  return <span className="font-pixel text-[10px] text-sage-deep">{text}</span>;
+  return <span className="font-pixel text-[9.5px] leading-tight text-sage-deep">{text}</span>;
 }
 
 /* ---------------------------------- Check-in ---------------------------------- */
@@ -82,7 +86,11 @@ function CheckinForm({
 }) {
   const [status, setStatus] = useState<"awake" | "asleep">(() => {
     const hour = Number(
-      new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: room.currentPartner.timezone }).format(new Date()),
+      new Intl.DateTimeFormat("en-US", {
+        hour: "numeric",
+        hourCycle: "h23",
+        timeZone: room.currentPartner.timezone,
+      }).format(new Date()),
     );
     return hour >= 4 && hour < 17 ? "awake" : "asleep";
   });
@@ -91,7 +99,11 @@ function CheckinForm({
   const { busy, error, run } = useSubmit(onDone);
 
   const submit = () =>
-    run("/api/activities", { type: "checkin", awakeStatus: status, mood, note: note.trim() || undefined }, onClose);
+    run(
+      "/api/activities",
+      { type: "checkin", awakeStatus: status, mood, note: note.trim() || undefined },
+      onClose,
+    );
 
   return (
     <div className="flex flex-col gap-3">
@@ -152,10 +164,10 @@ function CheckinForm({
         />
       </div>
 
-      <div className="flex items-center justify-between">
-        <RewardHint text="+20 EXP · fills your half" />
-        <PixelButton tone="butter" className="px-5 py-2 text-[13px]" onClick={submit} disabled={busy}>
-          {busy ? "Feeding…" : "Feed the duck"}
+      <div className="flex items-center justify-between gap-2">
+        <RewardHint text="+20 EXP · half bowl · full = treat" />
+        <PixelButton tone="butter" className="shrink-0 px-5 py-2 text-[13px]" onClick={submit} disabled={busy}>
+          {busy ? "Feeding…" : "Feed the bowl"}
         </PixelButton>
       </div>
       <ErrorNote message={error} />
@@ -169,12 +181,12 @@ const MAX_PHOTO_EDGE = 900;
 /** The server rejects photos over 800 KB decoded; stay safely under it. */
 const MAX_PHOTO_UPLOAD_BYTES = 760 * 1024;
 
-function dataUrlBytes(dataUrl: string): number {
+export function dataUrlBytes(dataUrl: string): number {
   const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
   return Math.floor((base64.length * 3) / 4);
 }
 
-async function compressImage(file: File): Promise<string> {
+export async function compressImage(file: File): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -283,14 +295,19 @@ function PhotoForm({ onDone, onClose }: { onDone: (res: MutationResponse) => voi
           className={inputClass}
           value={caption}
           maxLength={120}
-          placeholder="Snow on the way to work ❄️"
+          placeholder="Morning light by the window ☕"
           onChange={(e) => setCaption(e.target.value)}
         />
       </div>
 
-      <div className="flex items-center justify-between">
-        <RewardHint text="+30 EXP · saved to Memories" />
-        <PixelButton tone="butter" className="px-5 py-2 text-[13px]" onClick={submit} disabled={!dataUrl || busy || processing}>
+      <div className="flex items-center justify-between gap-2">
+        <RewardHint text="+30 EXP · +Warm Cookie · Memories" />
+        <PixelButton
+          tone="butter"
+          className="shrink-0 px-5 py-2 text-[13px]"
+          onClick={submit}
+          disabled={!dataUrl || busy || processing}
+        >
           {busy ? "Dropping…" : "Drop photo"}
         </PixelButton>
       </div>
@@ -303,7 +320,8 @@ function PhotoForm({ onDone, onClose }: { onDone: (res: MutationResponse) => voi
 
 function PromptForm({ room, onDone }: { room: RoomStateResponse; onDone: (res: MutationResponse) => void }) {
   const prompt = room.todayPrompt;
-  const partnerName = room.partners.partner.name;
+  const housemate = otherPartner(room);
+  const partnerName = housemate.name;
   const [text, setText] = useState("");
   const [justRevealed, setJustRevealed] = useState(false);
   const { busy, error, run } = useSubmit((res) => {
@@ -318,7 +336,11 @@ function PromptForm({ room, onDone }: { room: RoomStateResponse; onDone: (res: M
   }, [justRevealed]);
 
   if (!prompt) {
-    return <p className="py-6 text-center text-sm font-bold text-ink/60">No prompt today. Check back after the 4 AM reset!</p>;
+    return (
+      <p className="py-6 text-center text-sm font-bold text-ink/60">
+        No prompt today. Check back after the 4 AM reset!
+      </p>
+    );
   }
 
   const submit = () => {
@@ -343,7 +365,7 @@ function PromptForm({ room, onDone }: { room: RoomStateResponse; onDone: (res: M
             className={`${inputClass} min-h-[84px] resize-none`}
             value={text}
             maxLength={400}
-            placeholder="Type from the heart…"
+            placeholder="Share a quick thought for your housemate…"
             onChange={(e) => setText(e.target.value)}
           />
         </div>
@@ -357,7 +379,9 @@ function PromptForm({ room, onDone }: { room: RoomStateResponse; onDone: (res: M
         <div className="relative overflow-hidden rounded-[12px] border-[1.5px] border-dashed border-ink/60 bg-sage-mist px-3 py-3">
           <p className="text-[11px] font-extrabold text-ink/70">{partnerName}</p>
           <p className="mt-1 text-[13px] font-semibold blur-[5px] select-none" aria-hidden="true">
-            {prompt.partnerAnswered ? "A sweet little answer is hiding right here, waiting for you" : "Nothing here yet, still thinking about it"}
+            {prompt.partnerAnswered
+              ? "A sweet little answer is hiding right here, waiting for you"
+              : "Nothing here yet, still thinking about it"}
           </p>
           <div className="absolute inset-0 grid place-items-center">
             <span className="rounded-full border-[1.5px] border-ink bg-cream px-3 py-1 text-[11px] font-extrabold shadow-[0_2px_0_var(--color-ink)]">
@@ -372,9 +396,14 @@ function PromptForm({ room, onDone }: { room: RoomStateResponse; onDone: (res: M
       )}
 
       {!prompt.yourAnswer ? (
-        <div className="flex items-center justify-between">
-          <RewardHint text="+25 EXP · sweet berry" />
-          <PixelButton tone="butter" className="px-5 py-2 text-[13px]" onClick={submit} disabled={busy || !text.trim()}>
+        <div className="flex items-center justify-between gap-2">
+          <RewardHint text="+25 EXP · +Sweet Berry" />
+          <PixelButton
+            tone="butter"
+            className="shrink-0 px-5 py-2 text-[13px]"
+            onClick={submit}
+            disabled={busy || !text.trim()}
+          >
             {busy ? "Sending…" : "Answer & unlock"}
           </PixelButton>
         </div>
@@ -399,7 +428,7 @@ export const MOMENT_PRESETS = [
   { key: "call", emoji: "📞", label: "Phone Call" },
   { key: "movie", emoji: "🎬", label: "Movie Night" },
   { key: "gaming", emoji: "🎮", label: "Gaming" },
-  { key: "video", emoji: "💻", label: "Video Date" },
+  { key: "video", emoji: "💻", label: "Video Call" },
 ] as const;
 
 function MomentForm({ onDone, onClose }: { onDone: (res: MutationResponse) => void; onClose: () => void }) {
@@ -446,9 +475,9 @@ function MomentForm({ onDone, onClose }: { onDone: (res: MutationResponse) => vo
           onChange={(e) => setNote(e.target.value)}
         />
       </div>
-      <div className="flex items-center justify-between">
-        <RewardHint text="+50 EXP · feast + bonus ★" />
-        <PixelButton tone="butter" className="px-5 py-2 text-[13px]" onClick={submit} disabled={busy}>
+      <div className="flex items-center justify-between gap-2">
+        <RewardHint text="+50 EXP · +Cake Slice · bonus ★" />
+        <PixelButton tone="butter" className="shrink-0 px-5 py-2 text-[13px]" onClick={submit} disabled={busy}>
           {busy ? "Logging…" : "Log moment"}
         </PixelButton>
       </div>
