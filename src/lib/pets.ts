@@ -88,7 +88,7 @@ export const SPECIES_CATALOG: Readonly<Record<PetSpecies, SpeciesDefinition>> = 
     homeRoom: "garden",
     allowedRooms: [...ROOM_IDS],
     job: "weather",
-    jobLabel: "Weather & Sleep Mirror — reflects your partner's sky",
+    jobLabel: "Weather & Sleep Mirror · reflects your housemate's sky",
     starter: false,
     favoriteTreat: "dumpling",
     coats: ["matcha", "mint", "golden"],

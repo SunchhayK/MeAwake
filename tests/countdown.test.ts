@@ -120,6 +120,18 @@ describe("getCountdownState", () => {
     expect(day97.halfwayReached).toBe(true);
   });
 
+  it("places halfway at 50% of a 365-day chapter instead of capping at day 90", () => {
+    const yearEnd = new Date(start.getTime() + 365 * DAY);
+    const day90 = getCountdownState(new Date(start.getTime() + 90 * DAY), start, yearEnd);
+    const day181 = getCountdownState(new Date(start.getTime() + 181 * DAY), start, yearEnd);
+    const day182 = getCountdownState(new Date(start.getTime() + 182 * DAY), start, yearEnd);
+    expect(day90.halfwayReached).toBe(false);
+    expect(day90.props).not.toContain("halfway_banner");
+    expect(day181.halfwayReached).toBe(false);
+    expect(day182.halfwayReached).toBe(true);
+    expect(day182.props).toContain("halfway_banner");
+  });
+
   it("accepts ISO strings", () => {
     const s = getCountdownState(start, start.toISOString(), end.toISOString());
     expect(s.daysLeft).toBe(180);
@@ -222,7 +234,7 @@ describe("getChapterState", () => {
     });
   });
 
-  it("gracefully runs next_trip without an endDate as evergreen", () => {
+  it("gracefully runs next_trip without an endDate as evergreen and never emits halfway_banner", () => {
     const state = getChapterState({
       now: new Date(start.getTime() + 90 * DAY),
       chapterType: "next_trip",
@@ -232,8 +244,8 @@ describe("getChapterState", () => {
     });
     expect(state.isEvergreen).toBe(true);
     expect(state.phase).toBe("evergreen");
-    expect(state.halfwayReached).toBe(true);
-    expect(state.props).toContain("halfway_banner");
+    expect(state.halfwayReached).toBe(false);
+    expect(state.props).not.toContain("halfway_banner");
     expect(state.nextMilestoneDay).toBe(120);
   });
 });

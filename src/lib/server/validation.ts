@@ -406,8 +406,10 @@ export function parseAdoptPetBody(raw: unknown): AdoptPetInput {
 export type TreatActionInput =
   | { action: "feed"; petId: string; treatId: string | null }
   | { action: "save"; treatId: string; note: string | null }
-  | { action: "feast"; treatId: string }
-  | { action: "feast_seen" };
+  | { action: "feast"; treatId: string; dismiss?: false }
+  | { action: "feast"; dismiss: true }
+  | { action: "feast_seen" }
+  | { action: "feast_dismiss" };
 
 export function parseTreatBody(raw: unknown): TreatActionInput {
   const body = asBody(raw);
@@ -422,13 +424,19 @@ export function parseTreatBody(raw: unknown): TreatActionInput {
     return { action: "save", treatId, note: optionalText(body, "note", 140) };
   }
   if (action === "feast") {
+    if (body.dismiss === true) {
+      return { action: "feast", dismiss: true };
+    }
     const treatId = parseRequiredUuid(body.treatId, "treatId");
     return { action: "feast", treatId };
   }
   if (action === "feast_seen") {
     return { action: "feast_seen" };
   }
-  throw badRequest('action must be "feed", "save", "feast", or "feast_seen".');
+  if (action === "feast_dismiss") {
+    return { action: "feast_dismiss" };
+  }
+  throw badRequest('action must be "feed", "save", "feast", "feast_seen", or "feast_dismiss".');
 }
 
 // ---------------------------------------------------------------------------
@@ -823,6 +831,29 @@ export function parseMemoriesQuery(searchParams: URLSearchParams): MemoriesQuery
   }
 
   return { filter: rawFilter as MemoriesFilter, cursor, limit };
+}
+
+export type DeleteAccountAction = "leave" | "delete";
+
+export interface DeleteAccountInput {
+  passcode: string;
+  action?: DeleteAccountAction;
+}
+
+export function parseDeleteAccountBody(raw: unknown): DeleteAccountInput {
+  const body = asBody(raw);
+  const action = body.action;
+  if (action !== undefined && action !== null && action !== "leave" && action !== "delete") {
+    throw badRequest('action must be "leave" or "delete".');
+  }
+  const passcode =
+    typeof body.passcode === "string" && body.passcode.length <= MAX_PASSCODE_LENGTH
+      ? body.passcode
+      : "";
+  return {
+    passcode,
+    ...(action === "leave" || action === "delete" ? { action } : {}),
+  };
 }
 
 export function parseSinceRev(searchParams: URLSearchParams): number | null {

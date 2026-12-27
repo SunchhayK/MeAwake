@@ -216,7 +216,7 @@ export function getCountdownState(
   const souvenirsUnlocked = SOUVENIR_SCHEDULE.filter((s) => daysElapsed >= s.day).map(
     (s) => s.itemKey,
   );
-  const halfwayDay = Math.min(HALFWAY_DAY, Math.floor(totalDays / 2));
+  const halfwayDay = Math.floor(totalDays / 2);
   const halfwayReached = daysElapsed >= halfwayDay;
 
   const props: CountdownProp[] = [];
@@ -296,11 +296,8 @@ export function getChapterState(input: ChapterStateInput): ChapterState {
       : Math.round(((daysElapsed - prevMilestoneDay) / (nextMilestoneDay - prevMilestoneDay)) * 1000) /
         10;
 
-  const halfwayReached = daysElapsed >= HALFWAY_DAY;
+  const halfwayReached = false;
   const props: CountdownProp[] = [];
-  if (halfwayReached && daysElapsed < HALFWAY_DAY + HALFWAY_BANNER_DAYS) {
-    props.push("halfway_banner");
-  }
 
   const dialogueKind = chapterType === "living_together" ? "living_together" : "open_ended";
   return {

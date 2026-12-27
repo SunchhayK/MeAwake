@@ -231,7 +231,7 @@ export async function joinInvite(
       .from(houseMembers)
       .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.slug, "partner")))
       .limit(1);
-    if (existing) throw conflict("Your partner already joined. Sign in instead.");
+    if (existing) throw conflict("Your housemate already joined. Sign in instead.");
 
     const [created] = await tx
       .insert(houseMembers)
@@ -286,7 +286,7 @@ export async function regenerateInvite(
       .from(houseMembers)
       .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.slug, "partner")))
       .limit(1);
-    if (joined || house.inviteUsedAt) throw conflict("Your partner already joined.");
+    if (joined || house.inviteUsedAt) throw conflict("Your housemate already joined.");
     await tx
       .update(houses)
       .set({ inviteToken, revision: sql`${houses.revision} + 1`, updatedAt: new Date() })

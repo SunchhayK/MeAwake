@@ -7,6 +7,7 @@ import {
   parseAdoptPetBody,
   parseCreateChapterBody,
   parseCreateGiftBody,
+  parseDeleteAccountBody,
   parseFindGiftBody,
   parseMemoriesQuery,
   parseSinceRev,
@@ -73,7 +74,16 @@ describe("expansion request parsers", () => {
       note: "For tonight",
     });
     expect(parseTreatBody({ action: "feast", treatId })).toEqual({ action: "feast", treatId });
+    expect(parseTreatBody({ action: "feast", dismiss: true })).toEqual({ action: "feast", dismiss: true });
     expect(parseTreatBody({ action: "feast_seen" })).toEqual({ action: "feast_seen" });
+    expect(parseTreatBody({ action: "feast_dismiss" })).toEqual({ action: "feast_dismiss" });
+    expect(parseDeleteAccountBody({ passcode: "secret" })).toEqual({ passcode: "secret" });
+    expect(parseDeleteAccountBody({ passcode: "secret", action: "leave" })).toEqual({
+      passcode: "secret",
+      action: "leave",
+    });
+    expect(parseDeleteAccountBody({})).toEqual({ passcode: "" });
+    expectStatus(() => parseDeleteAccountBody({ passcode: "secret", action: "wipe" }), 400);
     expectStatus(() => parseTreatBody({ action: "feed", petId: "nope" }), 400);
     expectStatus(() => parseTreatBody({ action: "feast" }), 400);
   });
@@ -203,6 +213,138 @@ describe("POST /api/auth/login rate limiting", () => {
       resetAllRateLimits();
     }
   });
+
+  it("P0 #2: locks the account bucket even when X-Forwarded-For rotates on every attempt", async () => {
+    resetAllRateLimits();
+    const prevTrust = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = "1";
+    const authMod = await import("@/lib/auth");
+    const spy = vi.spyOn(authMod, "authenticatePartner").mockResolvedValue(null);
+    const { POST } = await import("@/app/api/auth/login/route");
+    const houseId = "11111111-2222-4333-8444-555555555555";
+
+    try {
+      let lastStatus = 0;
+      for (let i = 0; i < 8; i += 1) {
+        const req = new Request("http://localhost/api/auth/login", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-forwarded-for": `198.51.100.${i + 1}`,
+          },
+          body: JSON.stringify({ houseId, slug: "you", passcode: "wrong" }),
+        });
+        const res = await POST(req);
+        lastStatus = res.status;
+      }
+      expect(lastStatus).toBe(429);
+
+      // Even a brand-new IP and uppercase UUID still hit the account bucket!
+      const stillBlocked = await POST(
+        new Request("http://localhost/api/auth/login", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-forwarded-for": "203.0.113.200",
+          },
+          body: JSON.stringify({ houseId: houseId.toUpperCase(), slug: "you", passcode: "wrong" }),
+        }),
+      );
+      expect(stillBlocked.status).toBe(429);
+    } finally {
+      if (prevTrust === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrust;
+      spy.mockRestore();
+      resetAllRateLimits();
+    }
+  });
+});
+
+describe("POST /api/onboarding/create rate limiting", () => {
+  it("P0 #1: allows 5 creates per 15 min per IP and returns 429 on the 6th", async () => {
+    resetAllRateLimits();
+    const onboardingMod = await import("../onboarding");
+    const authMod = await import("@/lib/auth");
+    const createSpy = vi.spyOn(onboardingMod, "createOnboarding").mockResolvedValue({
+      partner: { id: "m1", houseId: "h1", slug: "you" } as never,
+      houseId: "h1",
+      inviteToken: "tok_abcdefghijklmnopqrstuv",
+      joinPath: "/join/tok_abcdefghijklmnopqrstuv",
+      state: {} as never,
+    });
+    const sessionSpy = vi.spyOn(authMod, "startSession").mockResolvedValue(undefined);
+    const { POST } = await import("@/app/api/onboarding/create/route");
+    const payload = {
+      name: "Alex",
+      cityLabel: "Tokyo",
+      timezone: "Asia/Tokyo",
+      avatarKey: "beanie",
+      passcode: "duck1234",
+      partnerName: "Sam",
+      chapterType: "open_ended",
+      tripStartDate: "2026-12-10",
+      returnDate: null,
+    };
+
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const res = await POST(
+          new Request("http://localhost/api/onboarding/create", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-real-ip": "198.51.100.42" },
+            body: JSON.stringify(payload),
+          }),
+        );
+        expect(res.status).toBe(201);
+      }
+
+      const sixth = await POST(
+        new Request("http://localhost/api/onboarding/create", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-real-ip": "198.51.100.42" },
+          body: JSON.stringify(payload),
+        }),
+      );
+      expect(sixth.status).toBe(429);
+      expect(Number(sixth.headers.get("Retry-After"))).toBeGreaterThan(0);
+    } finally {
+      createSpy.mockRestore();
+      sessionSpy.mockRestore();
+      resetAllRateLimits();
+    }
+  });
+});
+
+describe("syncToken computation & catalog completeness", () => {
+  it("P0 #4: computeSyncToken changes across revision, daily rollover, and 15-min bucket", async () => {
+    const { computeSyncToken } = await import("../room-state");
+    const pair = {
+      you: { timezone: "America/Toronto" },
+      partner: { timezone: "Asia/Phnom_Penh" },
+    };
+    const t0 = new Date("2026-12-27T08:59:00Z"); // 03:59 EST, 15:59 ICT
+    const tBucket = new Date("2026-12-27T09:01:00Z"); // next 15-min bucket + past 4 AM EST rollover!
+    const tNextDay = new Date("2026-12-27T21:01:00Z"); // past 4 AM ICT rollover!
+
+    const tok0 = computeSyncToken({ revision: 1 }, pair, t0);
+    const tokRev = computeSyncToken({ revision: 2 }, pair, t0);
+    const tokRoll = computeSyncToken({ revision: 1 }, pair, tBucket);
+    const tokNext = computeSyncToken({ revision: 1 }, pair, tNextDay);
+
+    expect(tok0).not.toBe(tokRev);
+    expect(tok0).not.toBe(tokRoll);
+    expect(tokRoll).not.toBe(tokNext);
+    expect(tok0).toContain("1:2026-12-26:2026-12-27:");
+    expect(tokRoll).toContain("1:2026-12-27:2026-12-27:");
+    expect(tokNext).toContain("1:2026-12-27:2026-12-28:");
+  });
+
+  it("includes souvenir_year_keepsake and has no Montreal display labels in catalog", () => {
+    expect(ROOM_ITEM_CATALOG.some((item) => item.itemKey === "souvenir_year_keepsake")).toBe(true);
+    for (const item of ROOM_ITEM_CATALOG) {
+      expect(item.name).not.toMatch(/montreal/i);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -326,7 +468,7 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     const memB = await room.getMemories(houseB.you.id, { filter: "all", cursor: null, limit: 30 });
     expect(memB.activities).toHaveLength(0);
 
-    await room.deleteHouseAccount(houseB.you.id);
+    await room.deleteHouseAccount(houseB.you.id, { passcode: "duck1234", action: "delete" });
     const stillA = await room.buildRoomState(houseA.you.id);
     expect(stillA.house.id).toBe(houseA.houseId);
   });
@@ -383,7 +525,7 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     expect(pairFeed.state.availableAdoptionCount).toBe(1);
     expect(pairFeed.state.pantryTreats.length).toBeGreaterThanOrEqual(1);
 
-    // Adoption secret pick by partner -> hidden species from namer -> reveal by you.
+    // Adoption secret pick by partner -> Meet-Before-Name exposes species/coat/temperament when canReveal === true.
     const picked = await room.adoptPet(joined.partner.id, {
       action: "pick",
       species: "cat",
@@ -392,7 +534,9 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     });
     expect(picked.state.house.pendingAdoption?.species).toBe("cat");
     const youView = await room.buildRoomState(created.partner.id);
-    expect(youView.house.pendingAdoption?.species).toBeUndefined();
+    expect(youView.house.pendingAdoption?.species).toBe("cat");
+    expect(youView.house.pendingAdoption?.coat).toBe("ginger");
+    expect(youView.house.pendingAdoption?.temperament).toBe("sleepy");
     expect(youView.house.pendingAdoption?.canReveal).toBe(true);
 
     await expectRejects(room.adoptPet(joined.partner.id, { action: "reveal", petName: "Nope" }), 403);
@@ -482,5 +626,406 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
       new Date("2026-12-28T13:00:00Z"),
     );
     expect(grownCheck.state.pets.find((p) => p.id === cat!.id)?.stage).toBe("grown");
+  });
+
+  it("P0 #1: allows ?house=<id> lookup with 6+ houses while hiding list and stripping city/awakeStatus", async () => {
+    const { GET } = await import("@/app/api/auth/houses/route");
+    const createdIds: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const h = await createPairHouse({ houseName: `Homestead ${i + 1}` });
+      createdIds.push(h.houseId);
+    }
+
+    const listRes = await GET(new Request("http://localhost/api/auth/houses"));
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      hidden: boolean;
+      restricted: boolean;
+      houses: unknown[];
+    };
+    expect(listJson.hidden).toBe(true);
+    expect(listJson.houses).toEqual([]);
+
+    const targetId = createdIds[5]!;
+    const singleRes = await GET(new Request(`http://localhost/api/auth/houses?house=${targetId}`));
+    expect(singleRes.status).toBe(200);
+    const singleJson = (await singleRes.json()) as {
+      hidden: boolean;
+      house: {
+        id: string;
+        houseName: string;
+        petLevel: number;
+        petStage: string;
+        petName: string | null;
+        currentStreak: number;
+        members: Array<Record<string, unknown>>;
+      };
+    };
+    expect(singleJson.hidden).toBe(false);
+    expect(singleJson.house.id).toBe(targetId);
+    expect(singleJson.house.houseName).toBe("Homestead 6");
+    expect(typeof singleJson.house.petLevel).toBe("number");
+    expect(singleJson.house.petStage).toBe("egg");
+    expect(singleJson.house.currentStreak).toBe(0);
+    for (const member of singleJson.house.members) {
+      expect(member.cityLabel).toBeUndefined();
+      expect(member.awakeStatus).toBeUndefined();
+      expect(member.timezone).toBeUndefined();
+      expect(Object.keys(member).sort()).toEqual(["avatarKey", "name", "slug"]);
+    }
+  });
+
+  it("P0 #3: protects deletion with passcode and creator check, allows partner leave while preserving history", async () => {
+    const pair = await createPairHouse({ houseName: "Shared Home", soloStart: true });
+    await room.logActivity(pair.partner.id, {
+      type: "photo",
+      awakeStatus: null,
+      mood: "happy",
+      note: "Partner photo kept on leave",
+      photoDataUrl: TINY_PNG,
+    });
+
+    await expectRejects(
+      room.deleteHouseAccount(pair.you.id, { passcode: "" }),
+      403,
+      /Incorrect secret word/,
+    );
+    await expectRejects(
+      room.deleteHouseAccount(pair.partner.id, { passcode: "wrongpass" }),
+      403,
+      /Incorrect secret word/,
+    );
+    await expectRejects(
+      room.deleteHouseAccount(pair.partner.id, { passcode: "quack42", action: "delete" }),
+      403,
+      /Only the creator/,
+    );
+    await expectRejects(
+      room.deleteHouseAccount(pair.you.id, { passcode: "duck1234", action: "leave" }),
+      400,
+    );
+
+    const left = await room.deleteHouseAccount(pair.partner.id, {
+      passcode: "quack42",
+      action: "leave",
+    });
+    expect(left).toEqual({ action: "leave", leftHouseId: pair.houseId });
+
+    const afterLeave = await room.buildRoomState(pair.you.id);
+    expect(afterLeave.house.id).toBe(pair.houseId);
+    expect(afterLeave.pets).toHaveLength(1);
+    expect(afterLeave.pendingInvite?.token).toBeTruthy();
+    expect(afterLeave.partners.partner.joined).toBe(false);
+    expect(afterLeave.recentActivities.some((a) => a.note === "Partner photo kept on leave")).toBe(true);
+
+    // Creator can now delete with valid passcode.
+    const deleted = await room.deleteHouseAccount(pair.you.id, {
+      passcode: "duck1234",
+      action: "delete",
+    });
+    expect(deleted).toEqual({ action: "delete", deletedHouseId: pair.houseId });
+  });
+
+  it("P0 #5: applies feast recipe bonus and lets a completed tray be replaced or dismissed", async () => {
+    const pair = await createPairHouse({ soloStart: true });
+    const [cake1, cake2, milk, biscuit] = await db
+      .getDb()
+      .insert(schema.pantryTreats)
+      .values([
+        { houseId: pair.houseId, treatType: "cake_slice", earnedBySlug: "you" },
+        { houseId: pair.houseId, treatType: "cake_slice", earnedBySlug: "partner" },
+        { houseId: pair.houseId, treatType: "warm_milk", earnedBySlug: "you" },
+        { houseId: pair.houseId, treatType: "biscuit", earnedBySlug: "partner" },
+      ])
+      .returning();
+
+    await room.handleTreatAction(pair.you.id, { action: "feast", treatId: cake1!.id });
+    const cakeFeast = await room.handleTreatAction(pair.partner.id, {
+      action: "feast",
+      treatId: cake2!.id,
+    });
+    // double_celebration_cake: base (35 EXP, 15 Stars) + recipe bonus (45 EXP, 16 Stars) = 80 EXP, 31 Stars
+    expect(cakeFeast.feedback.expEarned).toBeGreaterThanOrEqual(80);
+    expect(cakeFeast.feedback.starsEarned).toBeGreaterThanOrEqual(31);
+    expect(cakeFeast.state.house.feastTray?.completedAt).toBeTruthy();
+
+    // Finisher immediately starts a second feast without jamming!
+    const restart = await room.handleTreatAction(pair.partner.id, {
+      action: "feast",
+      treatId: biscuit!.id,
+    });
+    expect(restart.state.house.feastTray?.completedAt).toBeUndefined();
+    expect(restart.state.house.feastTray?.treatA).toBe("biscuit");
+
+    const secondDone = await room.handleTreatAction(pair.you.id, {
+      action: "feast",
+      treatId: milk!.id,
+    });
+    expect(secondDone.state.house.feastTray?.completedRecipe).toBe("milk_and_biscuit_dippers");
+
+    const dismissed = await room.handleTreatAction(pair.you.id, { action: "feast_dismiss" });
+    expect(dismissed.state.house.feastTray).toBeNull();
+  });
+
+  it("P0 #6 & P0 #7: credits found gifts to sender and keeps real notes above treat system text", async () => {
+    const pair = await createPairHouse({ soloStart: true });
+    await room.logActivity(
+      pair.partner.id,
+      { type: "checkin", awakeStatus: "awake", mood: "cozy", note: "Miss you from Phnom Penh!", photoDataUrl: null },
+      new Date("2026-12-27T10:00:00Z"),
+    );
+
+    const starterId = (await room.buildRoomState(pair.you.id)).pets[0]!.id;
+    await room.handleTreatAction(
+      pair.partner.id,
+      { action: "feed", petId: starterId, treatId: null },
+      new Date("2026-12-27T11:00:00Z"),
+    );
+
+    const youState = await room.buildRoomState(pair.you.id, new Date("2026-12-27T11:05:00Z"));
+    expect(youState.latestPartnerNote?.note).toBe("Miss you from Phnom Penh!");
+
+    // Partner hides a photo gift; creator finds it -> credited to partner (sender) + visible in photos filter!
+    const hidden = await room.hideGift(
+      pair.partner.id,
+      {
+        room: "loft",
+        hotspotKey: "trunk",
+        kind: "photo",
+        note: "Found this photo for you",
+        photoDataUrl: TINY_PNG,
+        treatId: null,
+      },
+      new Date("2026-12-27T12:00:00Z"),
+    );
+    const found = await room.findGift(pair.you.id, hidden.gift.id, new Date("2026-12-27T12:10:00Z"));
+    const giftActivity = found.state.recentActivities.find((a) => a.type === "gift");
+    expect(giftActivity?.partnerSlug).toBe("partner");
+    expect(giftActivity?.note).toContain("found by Alex");
+
+    const photosPage = await room.getMemories(pair.you.id, { filter: "photos", cursor: null, limit: 30 });
+    expect(photosPage.activities.some((a) => a.type === "gift" && a.photoKey)).toBe(true);
+  });
+
+  it("P0 #9: round-trips Asia/Tokyo and Asia/Phnom_Penh dates without day-early UTC shift", async () => {
+    for (const tz of ["Asia/Tokyo", "Asia/Phnom_Penh"] as const) {
+      const created = await onboarding.createOnboarding(
+        parseOnboardingBody({
+          name: "Ken",
+          cityLabel: tz === "Asia/Tokyo" ? "Tokyo" : "Phnom Penh",
+          timezone: tz,
+          avatarKey: "beanie",
+          passcode: "duck1234",
+          partnerName: "May",
+          chapterType: "countdown",
+          tripStartDate: "2026-12-10",
+          returnDate: "2027-06-10",
+        }),
+      );
+      expect(created.state.house.houseTimezone).toBe(tz);
+      expect(created.state.house.chapterStartDay).toBe("2026-12-10");
+      expect(created.state.house.chapterEndDay).toBe("2027-06-10");
+    }
+  });
+
+  it("P1s: saved-treat guard, gift 3/day cap & hotspot dedup, non-colliding shelf slots, and flashback title", async () => {
+    const pair = await createPairHouse({ soloStart: true });
+    const now = new Date("2026-12-27T12:00:00Z");
+
+    // Saved-treat guard
+    const [treat] = await db
+      .getDb()
+      .insert(schema.pantryTreats)
+      .values({ houseId: pair.houseId, treatType: "warm_milk", earnedBySlug: "you" })
+      .returning();
+    await room.handleTreatAction(pair.you.id, { action: "save", treatId: treat!.id, note: "For Lily" }, now);
+    const starterId = (await room.buildRoomState(pair.you.id, now)).pets[0]!.id;
+    await expectRejects(
+      room.handleTreatAction(pair.you.id, { action: "feed", petId: starterId, treatId: treat!.id }, now),
+      400,
+      /saved that treat/i,
+    );
+    await expectRejects(
+      room.handleTreatAction(pair.you.id, { action: "feast", treatId: treat!.id }, now),
+      400,
+      /saved that treat/i,
+    );
+
+    // Gift hotspot dedup & 3/day cap
+    await room.hideGift(
+      pair.you.id,
+      { room: "loft", hotspotKey: "trunk", kind: "note", note: "1", photoDataUrl: null, treatId: null },
+      now,
+    );
+    await expectRejects(
+      room.hideGift(
+        pair.you.id,
+        { room: "loft", hotspotKey: "trunk", kind: "note", note: "dup", photoDataUrl: null, treatId: null },
+        now,
+      ),
+      409,
+      /already tucked/,
+    );
+    await room.hideGift(
+      pair.you.id,
+      { room: "garden", hotspotKey: "bench", kind: "note", note: "2", photoDataUrl: null, treatId: null },
+      now,
+    );
+    await room.hideGift(
+      pair.you.id,
+      { room: "living", hotspotKey: "shelf", kind: "note", note: "3", photoDataUrl: null, treatId: null },
+      now,
+    );
+    await expectRejects(
+      room.hideGift(
+        pair.you.id,
+        { room: "kitchen", hotspotKey: "jar", kind: "note", note: "4", photoDataUrl: null, treatId: null },
+        now,
+      ),
+      409,
+      /already tucked 3 surprises/,
+    );
+
+    // Non-colliding souvenir shelf slots at day 370 (all 7 evergreen souvenirs unlocked!)
+    const day370 = new Date(new Date("2026-12-01T05:00:00Z").getTime() + 370 * 24 * 60 * 60 * 1000);
+    const farState = await room.buildRoomState(pair.you.id, day370);
+    const placedShelves = farState.roomItems
+      .filter((i) => i.category === "souvenir" && i.unlocked && i.isEquipped && i.placedSlot)
+      .map((i) => i.placedSlot!);
+    expect(placedShelves.length).toBeLessThanOrEqual(4);
+    expect(new Set(placedShelves).size).toBe(placedShelves.length);
+    const yearKeepsake = farState.roomItems.find((i) => i.itemKey === "souvenir_year_keepsake");
+    expect(yearKeepsake?.unlocked).toBe(true);
+    expect(yearKeepsake?.isEquipped).toBe(false);
+
+    // Friendly Cat flashback title
+    await db.getDb().insert(schema.promptEntries).values({
+      houseId: pair.houseId,
+      cycleDate: "2026-12-23",
+      promptText: "Favorite snack?",
+      answers: { you: { text: "Dumplings", answeredAt: "2026-12-23T12:00:00.000Z" } },
+    });
+    const fb = await room.catMemoryFlashback(db.getDb(), pair.houseId, "you", "2026-12-27");
+    expect(fb?.title).toBe("Memory from Dec 23");
+
+    // Unfound gifts are never truncated at 40.
+    const bulkGifts = Array.from({ length: 42 }, (_, idx) => ({
+      houseId: pair.houseId,
+      room: "courtyard" as const,
+      hotspotKey: `spot_${idx}`,
+      fromSlug: "partner" as const,
+      kind: "note" as const,
+      note: `Bulk ${idx}`,
+      createdAt: now,
+    }));
+    await db.getDb().insert(schema.hiddenGifts).values(bulkGifts);
+    const bulkState = await room.buildRoomState(pair.you.id, now);
+    expect(bulkState.hiddenGifts.filter((g) => g.foundAt === null).length).toBeGreaterThanOrEqual(45);
+
+    // Chapter-scoped stats on startNextChapter.
+    await db.getDb().insert(schema.activities).values([
+      {
+        houseId: pair.houseId,
+        partnerId: pair.you.id,
+        localCycleDate: "2026-11-01",
+        type: "photo",
+        photoKey: "/api/photos/00000000-0000-4000-8000-000000000001.png",
+        createdAt: new Date("2026-11-01T12:00:00Z"), // before chapterStartDate (2026-12-01)
+      },
+      {
+        houseId: pair.houseId,
+        partnerId: pair.you.id,
+        localCycleDate: "2026-12-15",
+        type: "photo",
+        photoKey: "/api/photos/00000000-0000-4000-8000-000000000002.png",
+        createdAt: new Date("2026-12-15T12:00:00Z"),
+      },
+      {
+        houseId: pair.houseId,
+        partnerId: pair.partner.id,
+        localCycleDate: "2026-12-15",
+        type: "checkin",
+        createdAt: new Date("2026-12-15T14:00:00Z"),
+      },
+    ]);
+    await db
+      .getDb()
+      .update(schema.houses)
+      .set({ lifetimeFullBowls: 99 })
+      .where(eq(schema.houses.id, pair.houseId));
+    const archived = await room.startNextChapter(
+      pair.you.id,
+      {
+        chapterType: "open_ended",
+        title: "Chapter Two",
+        startDate: new Date("2026-12-27T12:00:00Z"),
+        endDate: null,
+      },
+      now,
+    );
+    expect(archived.chapter.summary.photoCount).toBe(1);
+    expect(archived.chapter.summary.fullBowls).toBe(1);
+
+    // 2-pet-per-room cap on adoption reveal overflows Bunny out of living.
+    await db.getDb().insert(schema.pets).values({
+      houseId: pair.houseId,
+      species: "cat",
+      coat: "ginger",
+      temperament: "sleepy",
+      name: "Miso",
+      stage: "baby",
+      level: 1,
+      exp: 0,
+      room: "living",
+      isStarter: false,
+      eggWarmedBy: [],
+      stageSeenBy: [],
+      fullBowlsWithPet: 0,
+    });
+    await room.adoptPet(pair.partner.id, {
+      action: "pick",
+      species: "bunny",
+      coat: "buttercream",
+      temperament: "shy",
+    });
+    const adoptedBunny = await room.adoptPet(pair.you.id, { action: "reveal", petName: "Clover" });
+    const bunny = adoptedBunny.state.pets.find((p) => p.species === "bunny");
+    expect(bunny?.room).not.toBe("living");
+  });
+
+  it("P0 #4: GET /api/room skips only on matching composite syncToken, never plain integer sinceRev", async () => {
+    const pair = await createPairHouse({ soloStart: true });
+    const authMod = await import("@/lib/auth");
+    const spy = vi.spyOn(authMod, "getCurrentPartner").mockResolvedValue(pair.you);
+    const { GET } = await import("@/app/api/room/route");
+
+    try {
+      const initial = await GET(new Request("http://localhost/api/room"));
+      expect(initial.status).toBe(200);
+      const initialJson = (await initial.json()) as {
+        house: { revision: number; syncToken: string };
+      };
+      expect(initialJson.house.syncToken).toContain(":");
+
+      // Plain integer sinceRev NEVER skips rollover.
+      const plain = await GET(
+        new Request(`http://localhost/api/room?sinceRev=${initialJson.house.revision}`),
+      );
+      const plainJson = (await plain.json()) as { unchanged?: boolean; house?: { revision: number } };
+      expect(plainJson.unchanged).toBeUndefined();
+      expect(plainJson.house?.revision).toBe(initialJson.house.revision);
+
+      // Composite sinceToken returns unchanged: true.
+      const tokenRes = await GET(
+        new Request(
+          `http://localhost/api/room?sinceToken=${encodeURIComponent(initialJson.house.syncToken)}`,
+        ),
+      );
+      const tokenJson = (await tokenRes.json()) as { unchanged?: boolean; syncToken?: string };
+      expect(tokenJson.unchanged).toBe(true);
+      expect(tokenJson.syncToken).toBe(initialJson.house.syncToken);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

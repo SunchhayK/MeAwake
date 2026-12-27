@@ -74,7 +74,7 @@ export const ROOM_ITEM_CATALOG: readonly RoomItemSeed[] = [
 
   // Original hats and accessories.
   { itemKey: "hat_sprout", name: "Tiny Sprout", category: "hat", slot: "head", price: 20, assetPath: prop("hat-sprout") },
-  { itemKey: "hat_beanie", name: "Montreal Beanie", category: "hat", slot: "head", price: 45, assetPath: prop("hat-beanie") },
+  { itemKey: "hat_beanie", name: "Cozy Knit Beanie", category: "hat", slot: "head", price: 45, assetPath: prop("hat-beanie") },
   { itemKey: "hat_scarf", name: "Knitted Scarf", category: "hat", slot: "neck", price: 45, assetPath: prop("hat-scarf") },
   { itemKey: "hat_golden_crown", name: "Golden Crown", category: "hat", slot: "head", price: 120, assetPath: prop("hat-crown") },
 
@@ -84,15 +84,16 @@ export const ROOM_ITEM_CATALOG: readonly RoomItemSeed[] = [
   { itemKey: "hat_ribbon_bow", name: "Ribbon Bow", category: "hat", slot: "neck", price: 40, assetPath: prop("hat-bow") },
   { itemKey: "hat_chef_hat", name: "Chef Hat", category: "hat", slot: "head", price: 60, assetPath: prop("hat-chef") },
 
-  // Original shelf souvenirs (auto-unlock at milestone days, or buy early with Stars).
+  // Shelf souvenirs (auto-unlock at milestone days, or buy early with Stars).
   { itemKey: "souvenir_snow_globe", name: "Snow Globe", category: "souvenir", slot: "shelf_1", price: 35, assetPath: prop("snow-globe") },
-  { itemKey: "souvenir_maple_leaf", name: "Maple Leaf", category: "souvenir", slot: "shelf_2", price: 40, assetPath: prop("maple-leaf") },
-  { itemKey: "souvenir_bagel", name: "Sesame Bagel", category: "souvenir", slot: "shelf_3", price: 35, assetPath: prop("bagel") },
-  { itemKey: "souvenir_mini_poutine", name: "Mini Poutine", category: "souvenir", slot: "shelf_4", price: 50, assetPath: prop("poutine") },
+  { itemKey: "souvenir_maple_leaf", name: "Autumn Maple Leaf", category: "souvenir", slot: "shelf_2", price: 40, assetPath: prop("maple-leaf") },
+  { itemKey: "souvenir_bagel", name: "Artisan Sesame Bagel", category: "souvenir", slot: "shelf_3", price: 35, assetPath: prop("bagel") },
+  { itemKey: "souvenir_mini_poutine", name: "Golden Poutine Bowl", category: "souvenir", slot: "shelf_4", price: 50, assetPath: prop("poutine") },
 
-  // New milestone souvenirs.
+  // Additional milestone souvenirs.
   { itemKey: "souvenir_golden_duck", name: "Golden Duck Trophy", category: "souvenir", slot: "shelf_1", price: 80, assetPath: prop("golden-duck") },
   { itemKey: "souvenir_metro_ticket", name: "Metro Ticket", category: "souvenir", slot: "shelf_2", price: 45, assetPath: prop("metro-ticket") },
+  { itemKey: "souvenir_year_keepsake", name: "One-Year Keepsake", category: "souvenir", slot: "shelf_4", price: 100, assetPath: prop("golden-duck") },
 
   // Countdown prop shown automatically when <= 14 days remain.
   { itemKey: "prop_suitcase", name: "Tiny Suitcase", category: "prop", slot: "floor_side", price: 0, assetPath: prop("suitcase") },
@@ -152,11 +153,11 @@ export const MILESTONE_CATALOG: readonly MilestoneSeed[] = [
   { milestoneKey: "stage_teen", title: "Teen Duck", description: "Your duck reached Lv. 15." },
   { milestoneKey: "stage_adult", title: "Adult Duck", description: "Your duck reached Lv. 30." },
   { milestoneKey: "radiant_flair", title: "Radiant Flair", description: "Lv. 45 and still glowing." },
-  { milestoneKey: "day_30_souvenir", title: "Day 30: Sesame Bagel", description: "One month of cozy check-ins." },
-  { milestoneKey: "day_60_souvenir", title: "Day 60: Maple Leaf", description: "Two months of cozy routines." },
-  { milestoneKey: "halfway", title: "Halfway There", description: "Day 90. The golden duck joins the shelf." },
-  { milestoneKey: "day_120_souvenir", title: "Day 120: Metro Ticket", description: "Four months down." },
-  { milestoneKey: "day_150_souvenir", title: "Day 150: Mini Poutine", description: "The final month begins." },
+  { milestoneKey: "day_30_souvenir", title: "Day 30: Artisan Sesame Bagel", description: "One month of cozy check-ins." },
+  { milestoneKey: "day_60_souvenir", title: "Day 60: Autumn Maple Leaf", description: "Two months of cozy routines." },
+  { milestoneKey: "halfway", title: "Halfway There", description: "Halfway through your chapter. The golden duck joins the shelf." },
+  { milestoneKey: "day_120_souvenir", title: "Day 120: Metro Ticket", description: "Four months of showing up." },
+  { milestoneKey: "day_150_souvenir", title: "Day 150: Golden Poutine Bowl", description: "Five months of cozy memories." },
   { milestoneKey: "streak_7", title: "Week-long Streak", description: "Seven full bowls in a row." },
   { milestoneKey: "streak_30", title: "Month-long Streak", description: "Thirty full bowls in a row." },
   { milestoneKey: "reunion", title: "Reunion Day", description: "Day 0. No more timezones." },
