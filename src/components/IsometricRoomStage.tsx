@@ -2191,7 +2191,17 @@ export function IsometricRoomStage({
             const r = petRoomsRef.current.get(p.id) ?? p.room;
             if (!m || r !== floorId) return false;
             if (p.isStarter && (isStarterEggRef.current || hatchingRef.current)) return false;
-            if (m.isClimbing || m.inBed || m.inPond || m.activity === "eating" || m.isZooming) return false;
+            if (
+              m.isClimbing ||
+              m.inBed ||
+              m.inPond ||
+              m.onArrive === "swimming" ||
+              m.onArrive === "napping" ||
+              m.activity === "eating" ||
+              m.isZooming
+            ) {
+              return false;
+            }
             return true;
           });
           if (floorPets.length < 2) continue;
