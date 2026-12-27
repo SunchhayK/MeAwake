@@ -195,10 +195,12 @@ export function MemoriesTab({
 
   return (
     <div className="flex flex-col gap-3 px-3 pt-3 pb-6">
-      <header className="flex items-center justify-between gap-2">
-        <h1 className="font-pixel text-[16px]">Memories</h1>
-        <span className="truncate text-[11px] font-bold text-ink/60">{chapterSubtitle}</span>
-      </header>
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-[11.5px] font-extrabold text-ink/70">
+          {room.house.houseName}
+        </span>
+        <span className="shrink-0 text-[11px] font-bold text-ink/60">{chapterSubtitle}</span>
+      </div>
 
       <div className="mw-scroll-none flex gap-1.5 overflow-x-auto" role="tablist" aria-label="Filter memories">
         {FILTERS.map((f) => (

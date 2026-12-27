@@ -51,22 +51,25 @@ export function PantryFeastSheet({
   onMutation,
   onAuthError,
   onClose,
+  onArmTreat,
 }: {
   room: RoomStateResponse;
   selectedPetId?: string | null;
   onMutation: (res: MutationResponse) => void;
   onAuthError: (e: unknown) => boolean;
   onClose: () => void;
+  onArmTreat?: (treatId: string) => void;
 }) {
   const viewerSlug = room.currentPartner.slug;
   const otherSlug = viewerSlug === "you" ? "partner" : "you";
   const otherFirst = otherPartnerName(room).split(/\s+/)[0] || "Housemate";
 
   const hatchedPets = room.pets.filter((p) => p.stage !== "egg");
-  const [localPetId, setLocalPetId] = useState<string | null>(selectedPetId ?? null);
+  const [targetPetId, setTargetPetId] = useState<string>(
+    () => selectedPetId ?? hatchedPets[0]?.id ?? "",
+  );
   const activePet =
-    hatchedPets.find((p) => p.id === (selectedPetId ?? localPetId)) ??
-    hatchedPets.find((p) => p.id === localPetId) ??
+    hatchedPets.find((p) => p.id === targetPetId) ??
     hatchedPets[0] ??
     null;
 
@@ -88,7 +91,9 @@ export function PantryFeastSheet({
       room.partners.partner.joined,
   );
   const trayWaitingForYou = Boolean(trayOpen && !trayWaitingForOther);
-  const traySeenByMe = Boolean(tray?.seenByMemberIds?.includes(room.currentPartner.id));
+
+  const isSavedForOther = (treat: PantryTreatDTO) =>
+    Boolean(treat.savedForSlug && treat.savedForSlug !== viewerSlug);
 
   const savedForYou = room.pantryTreats.filter((t) => t.savedForSlug === viewerSlug);
   const allTreats = room.pantryTreats;
@@ -112,8 +117,11 @@ export function PantryFeastSheet({
     };
   });
 
+  const usableGroups = groups.filter((g) => !isSavedForOther(g.preferred));
   const selectedFeastTreat =
-    allTreats.find((t) => t.id === feastPickId) ?? groups[0]?.preferred ?? null;
+    allTreats.find((t) => t.id === feastPickId && !isSavedForOther(t)) ??
+    usableGroups[0]?.preferred ??
+    null;
 
   const previewRecipe =
     trayWaitingForYou && tray && selectedFeastTreat
@@ -259,16 +267,16 @@ export function PantryFeastSheet({
                 {completedRecipe.description}
               </p>
             ) : null}
-            {!traySeenByMe ? (
-              <PixelButton
-                tone="sage"
-                className="mx-auto px-4 py-1 text-[11px]"
-                disabled={busy !== null}
-                onClick={() => void runAction("feast_seen", { action: "feast_seen" })}
-              >
-                {busy === "feast_seen" ? "…" : "Yay! Close banner"}
-              </PixelButton>
-            ) : null}
+            <PixelButton
+              tone="sage"
+              className="mx-auto px-4 py-1 text-[11px]"
+              disabled={busy !== null}
+              onClick={() =>
+                void runAction("feast_dismiss", { action: "feast", dismiss: true }, () => playTap())
+              }
+            >
+              {busy === "feast_dismiss" ? "…" : "Clear Banner"}
+            </PixelButton>
           </div>
         ) : null}
 
@@ -295,9 +303,14 @@ export function PantryFeastSheet({
           </div>
         ) : null}
 
-        {/* Empty OR Waiting for you: choose a treat to place */}
-        {(!tray || trayWaitingForYou) && allTreats.length > 0 ? (
+        {/* Empty, completed, OR waiting for you: choose a treat to place */}
+        {(!tray || trayCompleted || trayWaitingForYou) && allTreats.length > 0 ? (
           <div className="mt-2.5 flex flex-col gap-2">
+            {trayCompleted ? (
+              <p className="font-pixel text-[11px] tracking-wide text-ink/75 uppercase">
+                Host Another Feast
+              </p>
+            ) : null}
             {trayWaitingForYou && tray ? (
               <div className="flex items-center gap-2 rounded-[10px] border-[1.5px] border-ink bg-sage-mist px-2.5 py-1.5">
                 <img
@@ -311,61 +324,79 @@ export function PantryFeastSheet({
                 </p>
               </div>
             ) : null}
-            <div className="flex gap-1.5 overflow-x-auto pb-1 mw-scroll-none">
-              {groups.map((group) => {
-                const active = selectedFeastTreat?.treatType === group.treatType;
-                return (
-                  <button
-                    key={group.treatType}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      playTap();
-                      setFeastPickId(group.preferred.id);
-                    }}
-                    className={`flex shrink-0 items-center gap-1.5 rounded-[10px] border-[1.5px] border-ink px-2 py-1.5 text-left transition ${
-                      active
-                        ? "bg-butter shadow-[0_2px_0_var(--color-ink)]"
-                        : "bg-[#FFFDF5] hover:bg-[#FFF5D6]"
-                    }`}
-                  >
-                    <img
-                      src={treatSpritePath(group.treatType)}
-                      alt=""
-                      draggable={false}
-                      className="pixelated h-7 w-7"
-                    />
-                    <div>
-                      <p className="text-[10.5px] leading-tight font-extrabold text-ink">
-                        {TREAT_META[group.treatType].label}
-                      </p>
-                      <p className="text-[9.5px] font-bold text-ink/55">×{group.items.length}</p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-            {previewRecipe ? (
-              <p className="rounded-[8px] border border-ink/30 bg-butter/60 px-2.5 py-1 text-[10.5px] font-bold text-ink">
-                Recipe preview: <span className="font-extrabold">{previewRecipe.name}</span> (+35 EXP, +15★)
+            {usableGroups.length === 0 ? (
+              <p className="rounded-[10px] border border-dashed border-ink/40 bg-sage-mist/60 px-3 py-2 text-center text-[11px] font-bold text-ink/65">
+                Every treat on the shelf right now is saved for {otherFirst}.
               </p>
-            ) : null}
-            {selectedFeastTreat ? (
-              <PixelButton
-                tone={trayWaitingForYou ? "sage" : "butter"}
-                className="w-full py-2 text-[12px]"
-                disabled={busy !== null}
-                onClick={() => void handleFeast(selectedFeastTreat.id)}
-              >
-                {busy === `feast:${selectedFeastTreat.id}`
-                  ? "Setting tray…"
-                  : trayWaitingForYou
-                    ? `Pair ${TREAT_META[selectedFeastTreat.treatType].label} & Feast! 🎉`
-                    : `Set ${TREAT_META[selectedFeastTreat.treatType].label} on Tray`}
-              </PixelButton>
-            ) : null}
+            ) : (
+              <>
+                <div className="flex gap-1.5 overflow-x-auto pb-1 mw-scroll-none">
+                  {groups.map((group) => {
+                    const savedForHousemate = isSavedForOther(group.preferred);
+                    const active = !savedForHousemate && selectedFeastTreat?.treatType === group.treatType;
+                    return (
+                      <button
+                        key={group.treatType}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={savedForHousemate}
+                        title={savedForHousemate ? `Saved for ${otherFirst}` : undefined}
+                        onClick={() => {
+                          if (savedForHousemate) return;
+                          playTap();
+                          setFeastPickId(group.preferred.id);
+                        }}
+                        className={`flex shrink-0 items-center gap-1.5 rounded-[10px] border-[1.5px] border-ink px-2 py-1.5 text-left transition ${
+                          savedForHousemate
+                            ? "cursor-not-allowed bg-cream/60 opacity-55"
+                            : active
+                              ? "bg-butter shadow-[0_2px_0_var(--color-ink)]"
+                              : "bg-[#FFFDF5] hover:bg-[#FFF5D6]"
+                        }`}
+                      >
+                        <img
+                          src={treatSpritePath(group.treatType)}
+                          alt=""
+                          draggable={false}
+                          className="pixelated h-7 w-7"
+                        />
+                        <div>
+                          <p className="text-[10.5px] leading-tight font-extrabold text-ink">
+                            {TREAT_META[group.treatType].label}
+                          </p>
+                          <p className="text-[9.5px] font-bold text-ink/55">
+                            {savedForHousemate ? `For ${otherFirst}` : `×${group.items.length}`}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {previewRecipe ? (
+                  <p className="rounded-[8px] border border-ink/30 bg-butter/60 px-2.5 py-1 text-[10.5px] font-bold text-ink">
+                    Recipe preview: <span className="font-extrabold">{previewRecipe.name}</span> (+35 EXP, +15★)
+                  </p>
+                ) : null}
+                {selectedFeastTreat ? (
+                  <PixelButton
+                    tone={trayWaitingForYou ? "sage" : "butter"}
+                    className="w-full py-2 text-[12px]"
+                    disabled={busy !== null}
+                    onClick={() => void handleFeast(selectedFeastTreat.id)}
+                  >
+                    {busy === `feast:${selectedFeastTreat.id}`
+                      ? "Setting tray…"
+                      : trayWaitingForYou
+                        ? `Pair ${TREAT_META[selectedFeastTreat.treatType].label} & Feast! 🎉`
+                        : trayCompleted
+                          ? `Host Feast with ${TREAT_META[selectedFeastTreat.treatType].label}`
+                          : `Set ${TREAT_META[selectedFeastTreat.treatType].label} on Tray`}
+                  </PixelButton>
+                ) : null}
+              </>
+            )}
           </div>
-        ) : !tray || trayWaitingForYou ? (
+        ) : !tray || trayCompleted || trayWaitingForYou ? (
           <p className="mt-2 rounded-[10px] border border-dashed border-ink/40 bg-sage-mist/60 px-3 py-2 text-center text-[11px] font-bold text-ink/65">
             Drop a photo, answer a prompt, or fill a bowl to stock your pantry!
           </p>
@@ -405,14 +436,29 @@ export function PantryFeastSheet({
                   )}
                 </div>
                 {activePet ? (
-                  <PixelButton
-                    tone="sage"
-                    className="shrink-0 px-2.5 py-1.5 text-[10.5px]"
-                    disabled={busy !== null}
-                    onClick={() => void handleFeed(treat)}
-                  >
-                    {busy === `feed:${treat.id}` ? "…" : `Feed ${activePetName}`}
-                  </PixelButton>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <PixelButton
+                      tone="sage"
+                      className="px-2.5 py-1.5 text-[10.5px]"
+                      disabled={busy !== null}
+                      onClick={() => void handleFeed(treat)}
+                    >
+                      {busy === `feed:${treat.id}` ? "…" : `Feed to ${activePetName}`}
+                    </PixelButton>
+                    {onArmTreat ? (
+                      <PixelButton
+                        tone="butter"
+                        className="px-2 py-1.5 text-[10.5px]"
+                        disabled={busy !== null}
+                        onClick={() => {
+                          playTap();
+                          onArmTreat(treat.id);
+                        }}
+                      >
+                        Toss 🎯
+                      </PixelButton>
+                    ) : null}
+                  </div>
                 ) : null}
               </li>
             ))}
@@ -450,7 +496,7 @@ export function PantryFeastSheet({
                     aria-pressed={active}
                     onClick={() => {
                       playTap();
-                      setLocalPetId(pet.id);
+                      setTargetPetId(pet.id);
                     }}
                     className={`flex shrink-0 items-center gap-1.5 rounded-[11px] border-[1.5px] border-ink px-2 py-1.5 text-left transition ${
                       active
@@ -496,7 +542,8 @@ export function PantryFeastSheet({
           <ul className="flex flex-col gap-2">
             {groups.map((group) => {
               const meta = TREAT_META[group.treatType];
-              const isSaving = savingTreatId === group.preferred.id;
+              const savedForHousemate = isSavedForOther(group.preferred);
+              const isSaving = !savedForHousemate && savingTreatId === group.preferred.id;
               return (
                 <li
                   key={group.treatType}
@@ -536,28 +583,53 @@ export function PantryFeastSheet({
                   </div>
 
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    <PixelButton
-                      tone="sage"
-                      className="flex-1 py-1.5 text-[11px]"
-                      disabled={!activePet || busy !== null}
-                      onClick={() => void handleFeed(group.preferred)}
-                    >
-                      {busy === `feed:${group.preferred.id}`
-                        ? "…"
-                        : `Feed to ${activePetName}`}
-                    </PixelButton>
-                    <PixelButton
-                      tone="cream"
-                      className="px-3 py-1.5 text-[11px]"
-                      disabled={busy !== null}
-                      onClick={() => {
-                        playTap();
-                        setSavingTreatId(isSaving ? null : group.preferred.id);
-                        setSaveNote("");
-                      }}
-                    >
-                      Save for {otherFirst}
-                    </PixelButton>
+                    {savedForHousemate ? (
+                      <PixelButton
+                        tone="cream"
+                        className="w-full py-1.5 text-[11px]"
+                        disabled
+                      >
+                        Saved for {otherFirst}
+                      </PixelButton>
+                    ) : (
+                      <>
+                        <PixelButton
+                          tone="sage"
+                          className="flex-1 py-1.5 text-[11px]"
+                          disabled={!activePet || busy !== null}
+                          onClick={() => void handleFeed(group.preferred)}
+                        >
+                          {busy === `feed:${group.preferred.id}`
+                            ? "…"
+                            : `Feed to ${activePetName}`}
+                        </PixelButton>
+                        {onArmTreat ? (
+                          <PixelButton
+                            tone="butter"
+                            className="px-2.5 py-1.5 text-[11px]"
+                            disabled={busy !== null}
+                            onClick={() => {
+                              playTap();
+                              onArmTreat(group.preferred.id);
+                            }}
+                          >
+                            Toss 🎯
+                          </PixelButton>
+                        ) : null}
+                        <PixelButton
+                          tone="cream"
+                          className="px-3 py-1.5 text-[11px]"
+                          disabled={busy !== null}
+                          onClick={() => {
+                            playTap();
+                            setSavingTreatId(isSaving ? null : group.preferred.id);
+                            setSaveNote("");
+                          }}
+                        >
+                          Save for {otherFirst}
+                        </PixelButton>
+                      </>
+                    )}
                   </div>
 
                   {isSaving ? (

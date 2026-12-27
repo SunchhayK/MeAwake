@@ -34,19 +34,41 @@ import {
 import { ErrorNote, FieldLabel, PixelButton, PixelSpeaker, inputClass } from "./pixel-ui";
 import { STAGE_FULL_NAME } from "./sprite-layout";
 
-function localToday(): string {
+function localToday(timeZone?: string): string {
   const now = new Date();
+  if (timeZone) {
+    const formatted = toDateInput(now.toISOString(), timeZone);
+    if (formatted) return formatted;
+  }
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-async function deleteJson<T>(path: string): Promise<T> {
+function resolveChapterDays(room: RoomStateResponse): {
+  houseTz: string;
+  startDay: string;
+  endDay: string | null;
+} {
+  const houseTz = room.house.houseTimezone ?? room.currentPartner.timezone;
+  const startDay = room.house.chapterStartDay ?? toDateInput(room.couple.tripStartDate, houseTz);
+  const endDay =
+    room.house.chapterEndDay !== undefined
+      ? room.house.chapterEndDay
+      : room.couple.returnDate
+        ? toDateInput(room.couple.returnDate, houseTz)
+        : null;
+  return { houseTz, startDay, endDay };
+}
+
+async function deleteJson<T>(path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method: "DELETE",
       cache: "no-store",
       credentials: "same-origin",
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ApiRequestError(0, "Can't reach the room right now. Check your connection.");
@@ -98,6 +120,7 @@ export function MilestonesTab({
   onInviteChange: (invite: PendingInviteDTO) => void;
 }) {
   const { countdown, couple, house, milestones } = room;
+  const { houseTz } = resolveChapterDays(room);
   const stageIndex = PET_STAGES.indexOf(couple.petStage);
   const unlockedCount = milestones.filter((m) => m.unlockedAt).length;
   const hasTimedEnd = countdown.totalDays !== null && couple.returnDate !== null;
@@ -117,15 +140,12 @@ export function MilestonesTab({
 
   return (
     <div className="flex flex-col gap-4 px-3 pt-3 pb-8">
-      <header className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="font-pixel text-[16px]">Journey</h1>
-          <p className="truncate text-[10.5px] font-bold text-ink/60">
-            {house.houseName} · {relationshipLabel(house.relationshipType)}
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0 truncate text-[11.5px] font-extrabold text-ink/70">
+          {house.houseName} · {relationshipLabel(house.relationshipType)}
+        </p>
         <span className="shrink-0 text-[11px] font-bold text-ink/60">{headerStatus}</span>
-      </header>
+      </div>
 
       {/* Lifetime Full Bowls banner */}
       <section
@@ -160,7 +180,7 @@ export function MilestonesTab({
       />
 
       {/* Past Chapters Trophy Shelf */}
-      {house.pastChapters.length > 0 ? <PastChaptersShelf chapters={house.pastChapters} /> : null}
+      {house.pastChapters.length > 0 ? <PastChaptersShelf chapters={house.pastChapters} timeZone={houseTz} /> : null}
 
       {/* Egg-to-Reunion keepsake strip */}
       <section aria-labelledby="strip-title">
@@ -260,6 +280,7 @@ function ChapterCard({
   onAuthError: (e: unknown) => boolean;
 }) {
   const { countdown, couple } = room;
+  const { houseTz, startDay, endDay } = resolveChapterDays(room);
   const hasTimedEnd = countdown.totalDays !== null && couple.returnDate !== null;
   const totalDays = countdown.totalDays ?? 0;
   const opt = chapterTypeOption(countdown.chapterType);
@@ -267,8 +288,8 @@ function ChapterCard({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [nextType, setNextType] = useState<HouseChapterType>("next_trip");
   const [nextTitle, setNextTitle] = useState("");
-  const [nextStart, setNextStart] = useState(() => localToday());
-  const [nextEnd, setNextEnd] = useState(() => addDays(localToday(), 90));
+  const [nextStart, setNextStart] = useState(() => localToday(houseTz));
+  const [nextEnd, setNextEnd] = useState(() => addDays(localToday(houseTz), 90));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
@@ -338,7 +359,7 @@ function ChapterCard({
 
       {hasTimedEnd && totalDays > 0 ? (
         <>
-          <div className="relative mt-5 mb-1">
+          <div className="relative mt-8 mb-1.5">
             <div className="h-3.5 overflow-hidden rounded-[7px] border-[1.5px] border-ink bg-sage-mist">
               <div
                 className="h-full bg-[linear-gradient(90deg,#A8C3A4,#F4C95D,#E67E5A)] transition-[width] duration-700"
@@ -348,7 +369,7 @@ function ChapterCard({
             {markers.map((m) => (
               <span
                 key={m.day}
-                className={`absolute -top-[18px] -translate-x-1/2 text-[12px] ${
+                className={`absolute -top-[16px] -translate-x-1/2 text-[12px] leading-none ${
                   countdown.daysElapsed >= m.day ? "" : "opacity-40 grayscale"
                 }`}
                 style={{ left: `${(m.day / totalDays) * 100}%` }}
@@ -358,7 +379,7 @@ function ChapterCard({
               </span>
             ))}
             <span
-              className="absolute -top-[22px] -translate-x-1/2 text-[15px]"
+              className="absolute -top-[28px] z-10 -translate-x-1/2 text-[15px] leading-none"
               style={{ left: `${Math.min(100, countdown.progressPct)}%` }}
               aria-hidden="true"
             >
@@ -366,8 +387,8 @@ function ChapterCard({
             </span>
           </div>
           <div className="flex justify-between text-[10px] font-bold text-ink/60">
-            <span>🛫 {formatCalendarDay(couple.tripStartDate)}</span>
-            <span>🏡 {formatCalendarDay(couple.returnDate)}</span>
+            <span>🛫 {formatCalendarDay(startDay)}</span>
+            <span>🏡 {formatCalendarDay(endDay)}</span>
           </div>
         </>
       ) : (
@@ -379,7 +400,7 @@ function ChapterCard({
             />
           </div>
           <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-bold text-ink/60">
-            <span>Started {formatCalendarDay(couple.tripStartDate)}</span>
+            <span>Started {formatCalendarDay(startDay)}</span>
             <span>
               {countdown.nextMilestoneDay !== null
                 ? `Next keepsake: Day ${countdown.nextMilestoneDay}`
@@ -480,7 +501,13 @@ function ChapterCard({
   );
 }
 
-function PastChaptersShelf({ chapters }: { chapters: ChapterArchiveDTO[] }) {
+function PastChaptersShelf({
+  chapters,
+  timeZone,
+}: {
+  chapters: ChapterArchiveDTO[];
+  timeZone: string;
+}) {
   return (
     <section aria-labelledby="past-chapters-title">
       <div className="mb-1.5 flex items-baseline justify-between">
@@ -508,8 +535,8 @@ function PastChaptersShelf({ chapters }: { chapters: ChapterArchiveDTO[] }) {
               <div className="min-w-0 flex-1">
                 <p className="text-[12.5px] font-black leading-tight text-ink">{ch.title}</p>
                 <p className="text-[10.5px] font-bold text-ink/60">
-                  {opt.icon} {formatCalendarDay(ch.startDate)} →{" "}
-                  {formatCalendarDay(ch.endDate ?? ch.completedAt)}
+                  {opt.icon} {formatCalendarDay(ch.startDate, timeZone)} →{" "}
+                  {formatCalendarDay(ch.endDate ?? ch.completedAt, timeZone)}
                 </p>
                 <div className="mt-1 flex flex-wrap gap-1 text-[10px] font-extrabold">
                   <span className="rounded-[5px] border border-ink/40 bg-sage-mist px-1.5 py-[1px] tabular-nums">
@@ -758,7 +785,7 @@ function PushToggleCard({ onAuthError }: { onAuthError: (e: unknown) => boolean 
       }
 
       if (!vapidPublicKey) {
-        setNote("Push alerts aren't configured on this server yet (VAPID public key missing). In-app updates still work.");
+        setNote("Push keys not configured on this server yet. In-app updates still work.");
         return;
       }
 
@@ -782,8 +809,8 @@ function PushToggleCard({ onAuthError }: { onAuthError: (e: unknown) => boolean 
       setSubscribed(true);
       setNote(
         res.configured
-          ? "Push alerts enabled for this device!"
-          : "Subscription saved. Server VAPID delivery is not active yet.",
+          ? "Subscription saved (server push delivery transport is not active yet)."
+          : "Subscription saved (server push ready when VAPID keys are set).",
       );
     } catch (e) {
       if (!onAuthError(e)) setError(errorMessage(e));
@@ -801,8 +828,10 @@ function PushToggleCard({ onAuthError }: { onAuthError: (e: unknown) => boolean 
             {supported === false
               ? "Not supported in this browser"
               : !vapidPublicKey && !subscribed
-                ? "Requires server VAPID setup"
-                : "Gentle check-in & gift alerts"}
+                ? "Push keys not configured on this server yet"
+                : subscribed
+                  ? "Subscription saved (server push pending transport)"
+                  : "Save a browser subscription for future alerts"}
           </p>
         </div>
         <PixelButton
@@ -843,6 +872,7 @@ function SettingsForm({
   onInviteChange: (invite: PendingInviteDTO) => void;
 }) {
   const { couple, currentPartner, house, countdown } = room;
+  const { houseTz, startDay, endDay } = resolveChapterDays(room);
   const starterPet = room.pets.find((p) => p.isStarter) ?? room.pets[0];
 
   const [petName, setPetName] = useState(couple.petName ?? "");
@@ -854,8 +884,8 @@ function SettingsForm({
   const [relationshipType, setRelationshipType] = useState<HouseRelationshipType>(house.relationshipType);
   const [chapterType, setChapterType] = useState<HouseChapterType>(countdown.chapterType);
   const [chapterTitle, setChapterTitle] = useState(countdown.title);
-  const [tripStartDate, setTripStartDate] = useState(toDateInput(couple.tripStartDate));
-  const [returnDate, setReturnDate] = useState(toDateInput(couple.returnDate));
+  const [tripStartDate, setTripStartDate] = useState(startDay);
+  const [returnDate, setReturnDate] = useState(endDay ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -863,9 +893,9 @@ function SettingsForm({
   useEffect(() => {
     setChapterType(countdown.chapterType);
     setChapterTitle(countdown.title);
-    setTripStartDate(toDateInput(couple.tripStartDate));
-    setReturnDate(toDateInput(couple.returnDate));
-  }, [countdown.chapterType, countdown.title, couple.tripStartDate, couple.returnDate]);
+    setTripStartDate(startDay);
+    setReturnDate(endDay ?? "");
+  }, [countdown.chapterType, countdown.title, startDay, endDay]);
 
   const evergreen = isEvergreenChapter(chapterType);
 
@@ -894,11 +924,11 @@ function SettingsForm({
     if (relationshipType !== house.relationshipType) body.relationshipType = relationshipType;
     if (chapterType !== countdown.chapterType) body.chapterType = chapterType;
     if (chapterTitle.trim() && chapterTitle.trim() !== countdown.title) body.chapterTitle = chapterTitle.trim();
-    if (tripStartDate && tripStartDate !== toDateInput(couple.tripStartDate)) {
+    if (tripStartDate && tripStartDate !== startDay) {
       body.tripStartDate = tripStartDate;
     }
 
-    const currentEnd = toDateInput(couple.returnDate);
+    const currentEnd = endDay ?? "";
     if (evergreen) {
       if (currentEnd) body.returnDate = null;
     } else if (returnDate && returnDate !== currentEnd) {
@@ -956,6 +986,9 @@ function SettingsForm({
 
       {/* Vinyl Record Song Sleeve */}
       <VinylSongCard room={room} onStateUpdate={onStateUpdate} onAuthError={onAuthError} />
+
+      {/* Direct Sign-In Link */}
+      <DirectSignInLinkCard houseId={house.id} />
 
       {/* Open invite card */}
       {room.pendingInvite ? (
@@ -1059,7 +1092,7 @@ function SettingsForm({
                 const next = e.target.value as HouseChapterType;
                 setChapterType(next);
                 if (!isEvergreenChapter(next) && (!returnDate || (tripStartDate && returnDate <= tripStartDate))) {
-                  setReturnDate(addDays(tripStartDate || localToday(), 90));
+                  setReturnDate(addDays(tripStartDate || localToday(houseTz), 90));
                 }
               }}
             >
@@ -1111,6 +1144,26 @@ function SettingsForm({
       </PixelButton>
       <ErrorNote message={error} />
     </section>
+  );
+}
+
+function DirectSignInLinkCard({ houseId }: { houseId: string }) {
+  const path = `/login?house=${encodeURIComponent(houseId)}`;
+  const url = useInviteUrl(path);
+  return (
+    <div className="mb-3 rounded-[12px] border-[1.5px] border-ink bg-[#F4F7EF] p-2.5">
+      <p className="text-[12px] font-extrabold leading-tight text-ink">Direct Sign-In Link</p>
+      <p className="mt-0.5 mb-2 text-[10.5px] font-semibold leading-snug text-ink/60">
+        Bookmark this link to sign straight into this homestead anytime, even if the public list is hidden.
+      </p>
+      <InviteUrlField id="direct-signin-url" url={url} ariaLabel="Direct sign-in link" />
+      <CopyInviteButton
+        url={url}
+        label="Copy Sign-In Link"
+        tone="sage"
+        className="mt-2 w-full py-2 text-[12px]"
+      />
+    </div>
   );
 }
 
@@ -1185,12 +1238,16 @@ function AccountActions({
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showDelete, setShowDelete] = useState(false);
+  const [showDanger, setShowDanger] = useState(false);
   const [confirmText, setConfirmText] = useState("");
-  const [deleting, setDeleting] = useState(false);
+  const [passcode, setPasscode] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const otherSlug = room.currentPartner.slug === "you" ? "partner" : "you";
-  const canDelete = confirmText.trim() === "DELETE";
+  const isLeaveMode = room.currentPartner.slug === "partner" && room.partners.you.joined;
+  const actionKind: "leave" | "delete" = isLeaveMode ? "leave" : "delete";
+  const requiredWord = isLeaveMode ? "LEAVE" : "DELETE";
+  const canSubmit = confirmText.trim() === requiredWord && passcode.length > 0;
 
   const signOut = async (next: string) => {
     setBusy(true);
@@ -1205,17 +1262,17 @@ function AccountActions({
     }
   };
 
-  const deleteHouse = async () => {
-    if (!canDelete || deleting) return;
-    setDeleting(true);
+  const submitDangerAction = async () => {
+    if (!canSubmit || submitting) return;
+    setSubmitting(true);
     setError(null);
     try {
-      await deleteJson<{ ok: true }>("/api/account");
-      router.replace("/onboarding");
+      await deleteJson<{ ok: true }>("/api/account", { passcode, action: actionKind });
+      router.replace(isLeaveMode ? "/login" : "/onboarding");
       router.refresh();
     } catch (e) {
       if (!onAuthError(e)) setError(errorMessage(e));
-      setDeleting(false);
+      setSubmitting(false);
     }
   };
 
@@ -1230,14 +1287,14 @@ function AccountActions({
         Signed in as {room.currentPartner.name} · {room.currentPartner.cityLabel}
       </p>
       <div className="grid grid-cols-2 gap-2">
-        <PixelButton tone="cream" className="py-2 text-[12px]" onClick={() => void signOut("/login")} disabled={busy || deleting}>
+        <PixelButton tone="cream" className="py-2 text-[12px]" onClick={() => void signOut("/login")} disabled={busy || submitting}>
           🚪 Sign out
         </PixelButton>
         <PixelButton
           tone="sage"
           className="py-2 text-[12px]"
           onClick={() => void signOut(`/login?house=${encodeURIComponent(room.house.id)}&as=${otherSlug}`)}
-          disabled={busy || deleting}
+          disabled={busy || submitting}
         >
           🔁 Switch member
         </PixelButton>
@@ -1252,51 +1309,76 @@ function AccountActions({
         </Link>
       </div>
 
-      {/* Delete House Danger Zone */}
+      {/* Leave or Delete Homestead Danger Zone */}
       <div className="mt-1 rounded-[14px] border-2 border-dashed border-terracotta/70 bg-[#FBE3D9]/55 p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <p className="text-[12px] font-extrabold text-[#9A4A2E]">Delete homestead</p>
+            <p className="text-[12px] font-extrabold text-[#9A4A2E]">
+              {isLeaveMode ? "Leave Homestead" : "Delete Homestead"}
+            </p>
             <p className="text-[10.5px] font-semibold text-[#9A4A2E]/80">
-              Permanently remove this house and all memories.
+              {isLeaveMode
+                ? `${room.partners.you.name} keeps the homestead, pets, and photos.`
+                : "Permanently remove this house and all memories."}
             </p>
           </div>
           <PixelButton
             tone="cream"
             className="shrink-0 border-terracotta px-2.5 py-1 text-[11px] text-[#9A4A2E]"
             onClick={() => {
-              setShowDelete((v) => !v);
+              setShowDanger((v) => !v);
               setConfirmText("");
+              setPasscode("");
               setError(null);
             }}
           >
-            {showDelete ? "Cancel" : "Delete…"}
+            {showDanger ? "Cancel" : isLeaveMode ? "Leave…" : "Delete…"}
           </PixelButton>
         </div>
 
-        {showDelete ? (
+        {showDanger ? (
           <div className="mt-2.5 flex flex-col gap-2">
             <p className="text-[11px] font-bold leading-snug text-[#9A4A2E]">
-              This deletes &ldquo;{room.house.houseName}&rdquo;, both member profiles, all companions, photos, prompts, and past chapters. This cannot be undone.
+              {isLeaveMode
+                ? `Leaving "${room.house.houseName}" removes your profile from this house. ${room.partners.you.name} keeps the homestead, companions, photos, prompts, and past chapters.`
+                : `This deletes "${room.house.houseName}", both member profiles, all companions, photos, prompts, and past chapters. This cannot be undone.`}
             </p>
             <div>
-              <FieldLabel htmlFor="delete-confirm">Type DELETE to confirm</FieldLabel>
+              <FieldLabel htmlFor="danger-passcode">Your secret word</FieldLabel>
               <input
-                id="delete-confirm"
+                id="danger-passcode"
+                type="password"
+                className={inputClass}
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+                placeholder="Enter your secret word"
+                autoComplete="current-password"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="danger-confirm">Type {requiredWord} to confirm</FieldLabel>
+              <input
+                id="danger-confirm"
                 className={inputClass}
                 value={confirmText}
                 onChange={(e) => setConfirmText(e.target.value)}
-                placeholder="DELETE"
+                placeholder={requiredWord}
                 autoComplete="off"
               />
             </div>
             <PixelButton
               tone="terracotta"
               className="w-full py-2 text-[12px]"
-              disabled={!canDelete || deleting}
-              onClick={() => void deleteHouse()}
+              disabled={!canSubmit || submitting}
+              onClick={() => void submitDangerAction()}
             >
-              {deleting ? "Deleting homestead…" : "Permanently delete homestead"}
+              {submitting
+                ? isLeaveMode
+                  ? "Leaving homestead…"
+                  : "Deleting homestead…"
+                : isLeaveMode
+                  ? "Leave Homestead"
+                  : "Permanently delete homestead"}
             </PixelButton>
           </div>
         ) : null}

@@ -13,7 +13,13 @@ import { ROOMS, WINGS, effectivePlacement } from "@/lib/room-slots";
 import { apiRequest, errorMessage } from "./api-client";
 import { ErrorNote, PixelButton } from "./pixel-ui";
 import { playTap } from "./sound-fx";
-import { petSpritePath } from "./sprite-layout";
+import {
+  hatKindFromAsset,
+  petHatStyle,
+  petSpritePath,
+  sortWearablesForRender,
+  type HatKind,
+} from "./sprite-layout";
 
 type ShopAction = "buy" | "equip" | "unequip";
 
@@ -128,39 +134,42 @@ export function ShopTab({
 
             {/* Target Pet Selector Strip inside Hats & Accessories */}
             {section.category === "hat" && room.pets.length > 0 ? (
-              <div
-                className="mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-1 mw-scroll-none"
-                role="group"
-                aria-label="Choose pet to dress up"
-              >
-                {room.pets.map((pet) => {
-                  const active = targetPet?.id === pet.id;
-                  const short = petShortName(pet);
-                  return (
-                    <button
-                      key={pet.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => pickTargetPet(pet.id)}
-                      className={`flex shrink-0 items-center gap-1.5 rounded-[11px] border-[1.5px] border-ink px-2 py-1 text-left transition active:translate-y-[2px] active:shadow-none ${
-                        active
-                          ? "bg-butter shadow-[0_2px_0_var(--color-ink)]"
-                          : "bg-[#FFFDF5] shadow-[0_2px_0_var(--color-ink)] hover:bg-[#FFF5D6]"
-                      }`}
-                    >
-                      <img
-                        src={petSpritePath(pet.species, pet.coat, pet.stage, "idle")}
-                        alt={short}
-                        draggable={false}
-                        className="pixelated h-7 w-7 shrink-0 rounded-[6px] bg-sage-mist"
-                      />
-                      <span className="max-w-[66px] truncate text-[11px] font-extrabold text-ink">
-                        {short}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                <div
+                  className="mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-1 mw-scroll-none"
+                  role="group"
+                  aria-label="Choose pet to dress up"
+                >
+                  {room.pets.map((pet) => {
+                    const active = targetPet?.id === pet.id;
+                    const short = petShortName(pet);
+                    return (
+                      <button
+                        key={pet.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => pickTargetPet(pet.id)}
+                        className={`flex shrink-0 items-center gap-1.5 rounded-[11px] border-[1.5px] border-ink px-2 py-1 text-left transition active:translate-y-[2px] active:shadow-none ${
+                          active
+                            ? "bg-butter shadow-[0_2px_0_var(--color-ink)]"
+                            : "bg-[#FFFDF5] shadow-[0_2px_0_var(--color-ink)] hover:bg-[#FFF5D6]"
+                        }`}
+                      >
+                        <img
+                          src={petSpritePath(pet.species, pet.coat, pet.stage, "idle")}
+                          alt={short}
+                          draggable={false}
+                          className="pixelated h-7 w-7 shrink-0 rounded-[6px] bg-sage-mist"
+                        />
+                        <span className="max-w-[66px] truncate text-[11px] font-extrabold text-ink">
+                          {short}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {targetPet ? <TryOnPreviewCard pet={targetPet} items={room.roomItems} /> : null}
+              </>
             ) : null}
 
             <ul className="grid grid-cols-2 gap-2.5">
@@ -183,6 +192,69 @@ export function ShopTab({
           </section>
         );
       })}
+    </div>
+  );
+}
+
+function TryOnPreviewCard({ pet, items }: { pet: PetDTO; items: RoomItemDTO[] }) {
+  const isEgg = pet.species === "duck" && pet.stage === "egg";
+  const petName = petShortName(pet);
+  const wearKeys = [pet.equippedNeckKey, pet.equippedHeadKey].filter((k): k is string => Boolean(k));
+  const wearables = sortWearablesForRender(
+    wearKeys
+      .map((itemKey) => items.find((i) => i.itemKey === itemKey && i.unlocked && i.category === "hat"))
+      .filter((i): i is RoomItemDTO => Boolean(i))
+      .map((item) => ({ item, kind: hatKindFromAsset(item.assetPath) }))
+      .filter((entry): entry is { item: RoomItemDTO; kind: HatKind } => entry.kind !== null),
+  );
+  const wearingNames = wearables.map((w) => w.item.name);
+
+  return (
+    <div
+      data-shop-tryon="true"
+      className="mb-3 flex items-center gap-3 overflow-visible rounded-[14px] border-2 border-ink bg-cream px-3 pt-4 pb-3 shadow-[0_2px_0_var(--color-ink)]"
+    >
+      <div className="relative mt-2 aspect-square w-20 shrink-0 overflow-visible">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,#EDF5E8_0%,#DCE8D8_58%,transparent_74%)]"
+        />
+        <img
+          src={petSpritePath(pet.species, pet.coat, pet.stage, "idle")}
+          alt={petName}
+          draggable={false}
+          className="pixelated relative h-full w-full"
+        />
+        {!isEgg
+          ? wearables.map(({ item, kind }) => {
+              const style = petHatStyle(pet.species, pet.stage, "idle", kind);
+              if (!style) return null;
+              return (
+                <img
+                  key={item.id}
+                  src={item.assetPath}
+                  alt=""
+                  draggable={false}
+                  className="pixelated pointer-events-none absolute aspect-square"
+                  style={style}
+                />
+              );
+            })
+          : null}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="font-pixel text-[9.5px] tracking-wide text-ink/55 uppercase">
+          Try-On Preview
+        </p>
+        <p className="mt-0.5 truncate text-[13.5px] font-black text-ink">{petName}</p>
+        <p className="mt-0.5 text-[11px] font-bold leading-snug text-ink/65">
+          {isEgg
+            ? "Hatch the egg first to try on hats and neckwear!"
+            : wearingNames.length > 0
+              ? `Wearing: ${wearingNames.join(" + ")}`
+              : "No hat or neckwear on right now."}
+        </p>
+      </div>
     </div>
   );
 }
