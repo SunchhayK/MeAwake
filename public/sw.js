@@ -1,15 +1,51 @@
 /* MeAwake service worker.
- * Phase 1: install/activate lifecycle only, no offline caching yet.
- * Phase 2: partner pings arrive through the push handlers below.
+ * - Stale-while-revalidate cache for static pixel art under /assets/ and /icons/.
+ * - Never caches /api/* or HTML navigations.
+ * - Handles partner Web Push notifications and click-to-focus.
  */
-const SW_VERSION = "meawake-sw-v1";
+const SW_VERSION = "meawake-sw-v2";
+const ASSET_CACHE = "meawake-assets-v2";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith("meawake-assets-") && k !== ASSET_CACHE)
+            .map((k) => caches.delete(k)),
+        ),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (!url.pathname.startsWith("/assets/") && !url.pathname.startsWith("/icons/")) return;
+
+  event.respondWith(
+    caches.open(ASSET_CACHE).then(async (cache) => {
+      const cached = await cache.match(req);
+      const networkFetch = fetch(req)
+        .then((res) => {
+          if (res.ok && res.status === 200) {
+            cache.put(req, res.clone()).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
+    }),
+  );
 });
 
 self.addEventListener("push", (event) => {

@@ -1,7 +1,9 @@
 "use client";
 
+import { memo } from "react";
 import type { RoomItemDTO } from "@/lib/api-types";
 import type { RoomId } from "@/lib/room-slots";
+import { PixelImg } from "./pixel-ui";
 import { COTTAGE_WH_RATIO, anchorStyle, decorHitboxPct, decorItemAnchor } from "./sprite-layout";
 
 export interface DecorToggleState {
@@ -27,7 +29,7 @@ interface Props {
 
 const RUG_KEYS = new Set(["decor_flower_rug", "decor_picnic_blanket", "decor_star_rug"]);
 
-export function DecorItemView({
+export const DecorItemView = memo(function DecorItemView({
   item,
   room,
   slotId,
@@ -279,7 +281,7 @@ export function DecorItemView({
           className={`block h-full w-full ${tapClass}`}
           style={{ filter: glowFilter }}
         >
-          <img
+          <PixelImg
             src={item.assetPath}
             alt={item.name}
             draggable={false}
@@ -310,4 +312,4 @@ export function DecorItemView({
       ) : null}
     </div>
   );
-}
+});

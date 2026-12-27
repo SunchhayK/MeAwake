@@ -12,10 +12,14 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { AVATAR_ASSET_PATH } from "@/db/catalog";
 import type {
   ActionFeedback,
+  AvatarKey,
   CityWeather,
   HiddenGiftSummaryDTO,
+  LiveEmoteKind,
+  LiveMemberPresence,
   MutationResponse,
   PetDTO,
   RoomItemDTO,
@@ -101,7 +105,7 @@ import {
   type RoomTransferPlan,
 } from "./pet-ai";
 import { PetActorView, type PetWearableInput } from "./PetActorView";
-import { ConfettiBurst, ErrorNote, PixelButton, inputClass } from "./pixel-ui";
+import { ConfettiBurst, ErrorNote, PixelButton, PixelImg, inputClass } from "./pixel-ui";
 import {
   playBasketRustle,
   playChime,
@@ -559,12 +563,38 @@ function emptyLayoutCache(): WingLayoutCache {
   };
 }
 
-function useNow(intervalMs: number): Date {
+const EMPTY_HEARTS: readonly Heart[] = [];
+const EMPTY_WEARABLES: readonly PetWearableInput[] = [];
+const EMOTE_EMOJI: Readonly<Record<LiveEmoteKind, string>> = {
+  wave: "👋",
+  heart: "💛",
+  hug: "🫂",
+  sparkle: "✨",
+  music: "🎵",
+};
+
+function useMinuteClock(): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), intervalMs);
-    return () => clearInterval(t);
-  }, [intervalMs]);
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextMinute = () => {
+      const d = new Date();
+      const msUntilNextMinute = (60 - d.getSeconds()) * 1000 - d.getMilliseconds() + 60;
+      timeoutId = setTimeout(() => {
+        setNow(new Date());
+        scheduleNextMinute();
+      }, Math.max(250, msUntilNextMinute));
+    };
+    scheduleNextMinute();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setNow(new Date());
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
   return now;
 }
 
@@ -618,6 +648,17 @@ export interface IsometricRoomStageProps {
   feedReactKey: number;
   confettiKey: number;
   hatching: boolean;
+  partnerPresence?: LiveMemberPresence | null;
+  remotePetPat?: { petId: string; actorName: string; key: number } | null;
+  liveEmoteBurst?: {
+    id: number;
+    emote: LiveEmoteKind;
+    actorName: string;
+    actorAvatarKey: AvatarKey;
+    room: RoomId;
+    wing: WingId;
+  } | null;
+  onLocalPetPat?: (petId: string, room: RoomId) => void;
   onPet: () => void;
   onEvolutionSeen: () => Promise<void>;
   onAction: (kind: ActionKind) => void;
@@ -652,6 +693,10 @@ export function IsometricRoomStage({
   feedReactKey,
   confettiKey,
   hatching,
+  partnerPresence = null,
+  remotePetPat = null,
+  liveEmoteBurst = null,
+  onLocalPetPat,
   onPet,
   onEvolutionSeen,
   onAction,
@@ -674,7 +719,7 @@ export function IsometricRoomStage({
   } = room;
 
   const reducedMotion = usePrefersReducedMotion();
-  const now = useNow(10_000);
+  const now = useMinuteClock();
   const showSuitcase = countdown.props.includes("suitcase");
   const promptPending = Boolean(room.todayPrompt && !room.todayPrompt.yourAnswer);
   const questCounts = useMemo(() => computeQuestCounts(quests), [quests]);
@@ -932,6 +977,16 @@ export function IsometricRoomStage({
   const dustAccumRef = useRef<Map<string, number>>(new Map());
   const sparkleAccumRef = useRef<Map<string, number>>(new Map());
   const petDomRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const petStyleCacheRef = useRef<Map<string, { left: string; top: string; width: string; opacity: string; zIndex: string }>>(new Map());
+  const overlayStyleCacheRef = useRef<{ plateLeft: string; plateTop: string; bubbleLeft: string; bubbleTop: string; tailSide: string; tailLeft: string }>({
+    plateLeft: "",
+    plateTop: "",
+    bubbleLeft: "",
+    bubbleTop: "",
+    tailSide: "",
+    tailLeft: "",
+  });
+  const domDirtyRef = useRef<boolean>(true);
   const petRefObjsRef = useRef<Map<string, RefObject<HTMLDivElement | null>>>(new Map());
   const getPetRefObj = useCallback((petId: string): RefObject<HTMLDivElement | null> => {
     let refObj = petRefObjsRef.current.get(petId);
@@ -1400,8 +1455,9 @@ export function IsometricRoomStage({
     };
   }, []);
 
-  // Direct DOM positioning of every pet + selected pet plate + clamped speech bubble (ZERO 60fps reflow!)
+  // Direct DOM positioning of every pet + selected pet plate + clamped speech bubble (ZERO 60fps reflow or redundant writes!)
   const syncAllPetDom = useCallback(() => {
+    domDirtyRef.current = false;
     const petsList = allPetsRef.current;
     const selId = selectedPetIdRef.current;
     let anyNearBowl = false;
@@ -1421,11 +1477,11 @@ export function IsometricRoomStage({
       const tuckedInAlcove = isInStairAlcove(m.pos, m.isClimbing, wing);
 
       if (el) {
-        el.style.left = `${a.x - a.size / 2}%`;
-        el.style.top = `${a.bottom - heightPct * (1 - a.padBottom)}%`;
-        el.style.width = `${a.size}%`;
-        el.style.opacity = tuckedInAlcove ? "0.38" : "1";
-        el.style.zIndex = String(
+        const nextLeft = `${a.x - a.size / 2}%`;
+        const nextTop = `${a.bottom - heightPct * (1 - a.padBottom)}%`;
+        const nextWidth = `${a.size}%`;
+        const nextOpacity = tuckedInAlcove ? "0.38" : "1";
+        const nextZ = String(
           napping
             ? depthZ(77.6)
             : swimming
@@ -1434,6 +1490,19 @@ export function IsometricRoomStage({
                 ? 50
                 : depthZ(m.pos.y) + (pet.id === selId ? 1 : 0),
         );
+        const prevStyle = petStyleCacheRef.current.get(pet.id);
+        if (!prevStyle || prevStyle.left !== nextLeft) el.style.left = nextLeft;
+        if (!prevStyle || prevStyle.top !== nextTop) el.style.top = nextTop;
+        if (!prevStyle || prevStyle.width !== nextWidth) el.style.width = nextWidth;
+        if (!prevStyle || prevStyle.opacity !== nextOpacity) el.style.opacity = nextOpacity;
+        if (!prevStyle || prevStyle.zIndex !== nextZ) el.style.zIndex = nextZ;
+        petStyleCacheRef.current.set(pet.id, {
+          left: nextLeft,
+          top: nextTop,
+          width: nextWidth,
+          opacity: nextOpacity,
+          zIndex: nextZ,
+        });
       }
 
       if (!petIsEgg && isDuckNearBowl(r, m.activity, m.pos)) {
@@ -1477,9 +1546,18 @@ export function IsometricRoomStage({
           }
         }
         const plateEl = plateRef.current;
+        const ov = overlayStyleCacheRef.current;
         if (plateEl && showPlate) {
-          plateEl.style.left = `${plateLeft}px`;
-          plateEl.style.top = `${plateTop}px`;
+          const nextPL = `${plateLeft}px`;
+          const nextPT = `${plateTop}px`;
+          if (ov.plateLeft !== nextPL || plateEl.style.left !== nextPL) {
+            plateEl.style.left = nextPL;
+            ov.plateLeft = nextPL;
+          }
+          if (ov.plateTop !== nextPT || plateEl.style.top !== nextPT) {
+            plateEl.style.top = nextPT;
+            ov.plateTop = nextPT;
+          }
         }
 
         const bEl = bubbleRef.current;
@@ -1520,27 +1598,44 @@ export function IsometricRoomStage({
             bubbleH: bh,
             obstacles,
           });
-          bEl.style.left = `${placement.left}px`;
-          bEl.style.top = `${placement.top}px`;
-          bEl.dataset.tailSide = placement.tailSide;
+          const nextBL = `${placement.left}px`;
+          const nextBT = `${placement.top}px`;
+          if (ov.bubbleLeft !== nextBL || bEl.style.left !== nextBL) {
+            bEl.style.left = nextBL;
+            ov.bubbleLeft = nextBL;
+          }
+          if (ov.bubbleTop !== nextBT || bEl.style.top !== nextBT) {
+            bEl.style.top = nextBT;
+            ov.bubbleTop = nextBT;
+          }
+          if (bEl.dataset.tailSide !== placement.tailSide) {
+            bEl.dataset.tailSide = placement.tailSide;
+          }
 
           const tailEl = bubbleTailRef.current;
           if (tailEl) {
-            tailEl.style.left = `${placement.tailLeft}px`;
-            if (placement.tailSide === "top") {
-              tailEl.style.top = "-5px";
-              tailEl.style.bottom = "";
-              tailEl.style.borderTopWidth = "1.5px";
-              tailEl.style.borderLeftWidth = "1.5px";
-              tailEl.style.borderRightWidth = "0px";
-              tailEl.style.borderBottomWidth = "0px";
-            } else {
-              tailEl.style.bottom = "-5px";
-              tailEl.style.top = "";
-              tailEl.style.borderRightWidth = "1.5px";
-              tailEl.style.borderBottomWidth = "1.5px";
-              tailEl.style.borderLeftWidth = "0px";
-              tailEl.style.borderTopWidth = "0px";
+            const nextTL = `${placement.tailLeft}px`;
+            if (ov.tailLeft !== nextTL || tailEl.style.left !== nextTL) {
+              tailEl.style.left = nextTL;
+              ov.tailLeft = nextTL;
+            }
+            if (ov.tailSide !== placement.tailSide) {
+              ov.tailSide = placement.tailSide;
+              if (placement.tailSide === "top") {
+                tailEl.style.top = "-5px";
+                tailEl.style.bottom = "";
+                tailEl.style.borderTopWidth = "1.5px";
+                tailEl.style.borderLeftWidth = "1.5px";
+                tailEl.style.borderRightWidth = "0px";
+                tailEl.style.borderBottomWidth = "0px";
+              } else {
+                tailEl.style.bottom = "-5px";
+                tailEl.style.top = "";
+                tailEl.style.borderRightWidth = "1.5px";
+                tailEl.style.borderBottomWidth = "1.5px";
+                tailEl.style.borderLeftWidth = "0px";
+                tailEl.style.borderTopWidth = "0px";
+              }
             }
           }
 
@@ -1568,8 +1663,10 @@ export function IsometricRoomStage({
       anyNearBowl;
     const pipsEl = bowlCarePipsRef.current;
     if (pipsEl) {
-      pipsEl.style.opacity = hidePips ? "0" : "";
-      pipsEl.style.pointerEvents = hidePips ? "none" : "";
+      const nextOp = hidePips ? "0" : "";
+      const nextPe = hidePips ? "none" : "";
+      if (pipsEl.style.opacity !== nextOp) pipsEl.style.opacity = nextOp;
+      if (pipsEl.style.pointerEvents !== nextPe) pipsEl.style.pointerEvents = nextPe;
     }
     if (bowlPipsHiddenRef.current !== anyNearBowl) {
       bowlPipsHiddenRef.current = anyNearBowl;
@@ -2008,11 +2105,24 @@ export function IsometricRoomStage({
   ]);
 
   useEffect(() => {
+    // Clear cached inline style signatures when layout switches between single & side-by-side (nodes remount).
+    petStyleCacheRef.current.clear();
+    overlayStyleCacheRef.current = {
+      plateLeft: "",
+      plateTop: "",
+      bubbleLeft: "",
+      bubbleTop: "",
+      tailSide: "",
+      tailLeft: "",
+    };
+    domDirtyRef.current = true;
     const refresh = () => {
+      domDirtyRef.current = true;
       measureWingLayout("cottage");
       measureWingLayout("annex");
       syncAllPetDom();
     };
+    refresh();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(refresh) : null;
     for (const w of ["cottage", "annex"] as const) {
       if (ro && wingWrapRefs.current[w]) ro.observe(wingWrapRefs.current[w]!);
@@ -2030,20 +2140,26 @@ export function IsometricRoomStage({
       ro?.disconnect();
       window.removeEventListener("resize", refresh);
     };
-  }, [measureWingLayout, syncAllPetDom]);
+  }, [sideBySide, measureWingLayout, syncAllPetDom]);
 
-  // Single rAF loop animating ALL 5 pets, cross-wing transfers, separation, treat chase & pair scenes!
+  // Single rAF loop animating ALL 5 pets, pausing cleanly when tab is hidden and skipping idle DOM writes!
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
+    let paused = typeof document !== "undefined" && document.visibilityState === "hidden";
 
     const tick = (nowMs: number) => {
+      if (paused) {
+        rafId = 0;
+        return;
+      }
       const dt = Math.min(0.08, (nowMs - lastTime) / 1000);
       lastTime = nowMs;
       const petsList = allPetsRef.current;
       const drag = dragTreatRef.current;
       const uiUpdates: Record<string, PetVisualUi> = {};
       let uiChanged = false;
+      let anyMoved = false;
 
       for (const pet of petsList) {
         const isEgg = pet.isStarter && (isStarterEggRef.current || hatchingRef.current);
@@ -2054,6 +2170,7 @@ export function IsometricRoomStage({
             const reset = createInitialDuckState(home);
             motionsRef.current.set(pet.id, reset);
             petRoomsRef.current.set(pet.id, "living");
+            anyMoved = true;
           }
           continue;
         }
@@ -2087,6 +2204,7 @@ export function IsometricRoomStage({
               isZooming: false,
             };
             motionsRef.current.set(pet.id, cur);
+            anyMoved = true;
             const ui = toVisualUi(cur, curRoom);
             if (!sameVisualUi(petVisualUiRef.current[pet.id], ui)) {
               uiUpdates[pet.id] = ui;
@@ -2105,6 +2223,7 @@ export function IsometricRoomStage({
           }
           motionsRef.current.set(pet.id, res.motion);
           petRoomsRef.current.set(pet.id, res.activeRoom);
+          anyMoved = true;
           if (res.arrived) {
             transferPlansRef.current.delete(pet.id);
             walkCommandedRef.current.delete(pet.id);
@@ -2169,6 +2288,7 @@ export function IsometricRoomStage({
           motionsRef.current.set(pet.id, planned);
           if (choice.poi) lastPoiRef.current.set(pet.id, choice.poi);
           schedulePetRoam(pet.id, 5200, 9500);
+          anyMoved = true;
           const ui = toVisualUi(planned, curRoom);
           if (!sameVisualUi(petVisualUiRef.current[pet.id], ui)) {
             uiUpdates[pet.id] = ui;
@@ -2181,6 +2301,7 @@ export function IsometricRoomStage({
         if (cur.queue.length > 0) {
           const step = stepDuckMovement(cur, dt);
           motionsRef.current.set(pet.id, step.state);
+          if (step.moved || step.arrived) anyMoved = true;
           const wing = wingForRoom(curRoom);
 
           if (step.moved && !reducedRef.current && !isInStairAlcove(step.state.pos, step.state.isClimbing, wing)) {
@@ -2291,6 +2412,7 @@ export function IsometricRoomStage({
             if (!m) continue;
             if (Math.abs(adj.pos.x - m.pos.x) > 0.04 || Math.abs(adj.pos.y - m.pos.y) > 0.04) {
               motionsRef.current.set(adj.id, { ...m, pos: adj.pos });
+              anyMoved = true;
             }
           }
         }
@@ -2335,6 +2457,7 @@ export function IsometricRoomStage({
                   extraObstacles: obstaclesByRoomRef.current[floorId],
                 }),
               );
+              anyMoved = true;
               spawnPetHearts(actor.id, 2);
               spawnPetHearts(target.id, 2);
               if (scene.kind === "nose_boop" || scene.kind === "share_snack" || scene.kind === "corgi_greets_yard") {
@@ -2352,12 +2475,37 @@ export function IsometricRoomStage({
         setPetVisualUi(merged);
       }
 
-      syncAllPetDom();
+      if (anyMoved || uiChanged || domDirtyRef.current) {
+        syncAllPetDom();
+      }
       rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    const startLoop = () => {
+      if (paused || rafId) return;
+      lastTime = performance.now();
+      domDirtyRef.current = true;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const onVisibility = () => {
+      paused = document.visibilityState === "hidden";
+      if (paused) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+
+    startLoop();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [
     pushParticles,
     sayLocal,
@@ -2369,6 +2517,18 @@ export function IsometricRoomStage({
     syncAllPetDom,
     triggerPetHappy,
   ]);
+
+  // Live remote partner pet-pat reaction!
+  const lastRemotePatKeyRef = useRef<number>(0);
+  useEffect(() => {
+    if (!remotePetPat || remotePetPat.key === lastRemotePatKeyRef.current) return;
+    lastRemotePatKeyRef.current = remotePetPat.key;
+    const target = allPetsRef.current.find((p) => p.id === remotePetPat.petId);
+    if (!target) return;
+    playPetVoice(target.species);
+    spawnPetHearts(target.id, 4);
+    triggerPetHappy(target.id, 1400);
+  }, [remotePetPat, spawnPetHearts, triggerPetHappy]);
 
   // Parent reactions
   useEffect(() => {
@@ -2595,6 +2755,15 @@ export function IsometricRoomStage({
       }
       if (!eater || (eater.isStarter && isStarterEggRef.current)) return;
 
+      // Clear any stale eat target referencing this exact treatId on another pet (prevents duplicate 404 feed).
+      if (treatId) {
+        for (const [otherPetId, targetInfo] of treatEatTargetRef.current.entries()) {
+          if (otherPetId !== eater.id && targetInfo.treatId === treatId) {
+            treatEatTargetRef.current.delete(otherPetId);
+          }
+        }
+      }
+
       const treatObj = treatId ? pantryTreats.find((t) => t.id === treatId) : null;
       sayLocal(
         treatObj
@@ -2710,6 +2879,7 @@ export function IsometricRoomStage({
       playPetVoice(pet.species);
       spawnPetHearts(pet.id, 3);
       triggerPetHappy(pet.id, 1500);
+      onLocalPetPat?.(pet.id, curRoom);
 
       // Species House Jobs!
       if (pet.species === "cat") {
@@ -2810,6 +2980,7 @@ export function IsometricRoomStage({
       house?.weather?.partner,
       latestPartnerNote,
       now,
+      onLocalPetPat,
       onPet,
       otherFirstName,
       otherPartner.awakeStatus,
@@ -2884,6 +3055,7 @@ export function IsometricRoomStage({
       playChirp();
       spawnPetHearts(pet.id, 6);
       triggerPetHappy(pet.id, 2200);
+      onLocalPetPat?.(pet.id, petRoomsRef.current.get(pet.id) ?? pet.room);
       sayLocal(`Mmm, ${petLabel(pet)} loves ear rubs! 💛`);
       if (pet.isStarter) onPet();
     }
@@ -3658,19 +3830,20 @@ export function IsometricRoomStage({
 
   const hideBowlCarePipsNow = isStarterEgg || hatching || decorateMode || bowlMenuOpen || bowlPipsHiddenByPet;
 
-  // Render live wearables for a pet from `equippedHeadKey` / `equippedNeckKey`
-  const wearablesForPet = useCallback(
-    (pet: PetDTO): PetWearableInput[] => {
+  // Precompute stable wearable arrays per pet so memoized PetActorView skips idle re-renders
+  const wearablesByPetId = useMemo(() => {
+    const out = new Map<string, readonly PetWearableInput[]>();
+    for (const pet of allPets) {
       const list: PetWearableInput[] = [];
       for (const key of [pet.equippedNeckKey, pet.equippedHeadKey]) {
         if (!key) continue;
         const item = roomItemsByKey.get(key);
         if (item && item.unlocked) list.push({ id: item.id, assetPath: item.assetPath });
       }
-      return list;
-    },
-    [roomItemsByKey],
-  );
+      out.set(pet.id, list);
+    }
+    return out;
+  }, [allPets, roomItemsByKey]);
 
   // Render pets belonging to one wing
   const renderWingPets = (wing: WingId) =>
@@ -3751,8 +3924,8 @@ export function IsometricRoomStage({
             hopKey={hopKey}
             motionClassName={motionClass}
             decorateMode={decorateMode}
-            equippedHats={wearablesForPet(pet)}
-            hearts={petHearts[pet.id] ?? []}
+            equippedHats={wearablesByPetId.get(pet.id) ?? EMPTY_WEARABLES}
+            hearts={petHearts[pet.id] ?? EMPTY_HEARTS}
             showZzz={sleepy}
             testIdPrefix={pet.id}
             ariaLabel={isEgg ? "Tap or rub the egg" : `Interact with ${petLabel(pet)} (${SPECIES_CATALOG[pet.species].label})`}
@@ -4248,11 +4421,12 @@ export function IsometricRoomStage({
         (pet) => (petVisualUi[pet.id]?.visualRoom ?? pet.room) === fm.id,
       );
       const isSelectedHere = selVisualRoom === fm.id;
+      const partnerHere = Boolean(partnerPresence?.online && partnerPresence.room === fm.id);
       return (
         <div
           key={`marker-${fm.id}`}
           data-floor-marker={fm.id}
-          aria-hidden="true"
+          aria-hidden={!partnerHere}
           className={`pointer-events-none absolute left-1.5 z-[1020] inline-flex -translate-y-1/2 items-center gap-1 rounded-[6px] border px-1 py-0.5 font-pixel text-[9px] leading-none tracking-tight ${
             isSelectedHere
               ? "border-ink/55 bg-[#FFF9E6]/92 text-ink shadow-[0_1px_0_rgba(74,63,53,0.12)]"
@@ -4262,9 +4436,67 @@ export function IsometricRoomStage({
         >
           <span>{fm.floor}</span>
           {hasPetHere ? <span className={`inline-block h-1.5 w-1.5 rounded-full ${isSelectedHere ? "bg-terracotta" : "bg-sage-deep"}`} /> : null}
+          {partnerHere && partnerPresence ? (
+            <span
+              data-partner-room-presence={fm.id}
+              title={`${partnerPresence.name} is viewing ${ROOMS[fm.id].label}`}
+              className="inline-flex items-center gap-0.5 rounded-full border border-emerald-700 bg-[#E6F8EB] pr-1 pl-0.5 py-[1px] font-sans text-[8.5px] font-extrabold text-emerald-900 shadow-[0_1px_0_rgba(22,101,52,0.25)]"
+            >
+              <PixelImg
+                src={AVATAR_ASSET_PATH[partnerPresence.avatarKey] ?? AVATAR_ASSET_PATH.lily}
+                alt=""
+                className="pixelated h-3.5 w-3.5 rounded-full"
+              />
+              <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+            </span>
+          ) : null}
         </div>
       );
     });
+  };
+
+  const renderLiveEmoteBurst = (wing: WingId) => {
+    if (!liveEmoteBurst || liveEmoteBurst.wing !== wing) return null;
+    const emoji = EMOTE_EMOJI[liveEmoteBurst.emote] ?? "💛";
+    const band = FLOOR_BANDS[liveEmoteBurst.room] ?? FLOOR_BANDS.living;
+    const topPct = wingYToWrapperPct(band.centerY);
+    const first = liveEmoteBurst.actorName.split(/\s+/)[0] || liveEmoteBurst.actorName;
+    return (
+      <div
+        key={`live-emote-${liveEmoteBurst.id}`}
+        data-live-emote-burst="true"
+        aria-live="polite"
+        className="pointer-events-none absolute inset-x-0 z-[1090] flex flex-col items-center"
+        style={{ top: `${topPct}%`, transform: "translateY(-50%)" }}
+      >
+        <div className="relative h-10 w-36">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <span
+              key={i}
+              aria-hidden="true"
+              className="absolute bottom-0 text-[20px] animate-[mw-heart_1.5s_ease-out_forwards]"
+              style={{
+                left: `${22 + i * 14}%`,
+                animationDelay: `${i * 90}ms`,
+                ["--drift" as string]: `${(i - 2) * 18}px`,
+              }}
+            >
+              {emoji}
+            </span>
+          ))}
+        </div>
+        <span className="mt-1 inline-flex animate-[mw-pop-in_.22s_ease-out] items-center gap-1.5 rounded-full border-2 border-ink bg-[#FFF9E6]/96 px-2.5 py-1 text-[11px] font-extrabold text-ink shadow-[0_2px_0_var(--color-ink)]">
+          <PixelImg
+            src={AVATAR_ASSET_PATH[liveEmoteBurst.actorAvatarKey] ?? AVATAR_ASSET_PATH.lily}
+            alt=""
+            className="pixelated h-4 w-4 rounded-full"
+          />
+          <span>
+            {first} sent {emoji}
+          </span>
+        </span>
+      </div>
+    );
   };
 
   // -------------------- West Wing Panel (`cottage`) --------------------
@@ -4306,9 +4538,11 @@ export function IsometricRoomStage({
           WebkitTouchCallout: "none",
         }}
       >
-        <img
+        <PixelImg
           src={COTTAGE_IMAGE}
           alt="West Wing: Conservatory, Attic Loft, and Living Room"
+          fetchPriority="high"
+          decoding="sync"
           draggable={false}
           onContextMenu={(e) => e.preventDefault()}
           data-floor-layer="true"
@@ -4349,11 +4583,11 @@ export function IsometricRoomStage({
           className={`pointer-events-none absolute inset-0 ${jiggleKeys.calendar ? "animate-[mw-cal-bounce_.48s_ease-out]" : ""}`}
           style={{ zIndex: 690, transformOrigin: "56.28% 67.6%" }}
         >
-          <img src={HOUSE_LAYER_CALENDAR} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
+          <PixelImg src={HOUSE_LAYER_CALENDAR} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
         </div>
 
         {/* Bed front rim over napping duck */}
-        <img
+        <PixelImg
           src={HOUSE_LAYER_BED_RIM}
           alt=""
           aria-hidden="true"
@@ -4369,7 +4603,7 @@ export function IsometricRoomStage({
           className={`pointer-events-none absolute inset-0 ${jiggleKeys.plant ? "animate-[mw-plant-rustle_.55s_ease-out]" : ""}`}
           style={{ zIndex: depthZ(84.67), transformOrigin: "71.96% 84.67%" }}
         >
-          <img src={HOUSE_LAYER_PLANT} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
+          <PixelImg src={HOUSE_LAYER_PLANT} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
         </div>
 
         {/* Left Timezone Window + Live Weather Overlay */}
@@ -4416,7 +4650,7 @@ export function IsometricRoomStage({
           {!discovered.leftWindow && !decorateMode ? <AmbientGlint x={46} y={42} delayMs={600} /> : null}
         </button>
 
-        <img
+        <PixelImg
           src={HOUSE_LAYER_LEFT_WINDOW_FRAME}
           alt=""
           aria-hidden="true"
@@ -4581,7 +4815,7 @@ export function IsometricRoomStage({
                 aria-label={`Inspect ${item.name}`}
                 className={`h-full w-full cursor-pointer outline-none ${jKey > 0 ? "animate-[mw-jiggle_.5s_ease-out]" : ""}`}
               >
-                <img src={item.assetPath} alt={item.name} draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
+                <PixelImg src={item.assetPath} alt={item.name} draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
               </button>
             </div>
           );
@@ -4627,7 +4861,7 @@ export function IsometricRoomStage({
         {/* 1F Split Food Bowl + Hold-to-Pour Ring */}
         <div className="pointer-events-none absolute aspect-square" style={{ ...anchorStyle(BOWL_ANCHOR), zIndex: depthZ(BOWL_ANCHOR.bottom) }}>
           <span key={`bowl-${jiggleKeys.bowl ?? 0}`} className={`pointer-events-none block h-full w-full ${jiggleKeys.bowl ? "animate-[mw-jiggle_.4s_ease-out]" : ""}`}>
-            <img src={`/assets/props/bowl-${bowl.state}.png`} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
+            <PixelImg src={`/assets/props/bowl-${bowl.state}.png`} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
           </span>
           {holdPourPct > 0 ? (
             <svg viewBox="0 0 44 44" className="pointer-events-none absolute -inset-[18%] z-[999] h-[136%] w-[136%] -rotate-90" aria-hidden="true">
@@ -4712,7 +4946,7 @@ export function IsometricRoomStage({
               aria-label="Inspect packed suitcase"
               className="h-full w-full cursor-pointer outline-none"
             >
-              <img src="/assets/props/suitcase.png" alt="Packed suitcase" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
+              <PixelImg src="/assets/props/suitcase.png" alt="Packed suitcase" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
             </button>
           </div>
         ) : null}
@@ -4730,7 +4964,7 @@ export function IsometricRoomStage({
               aria-label={pendingAdoptionCanReveal ? "Lift blanket on adoption basket" : "Open adoption basket"}
               className="group relative h-full w-full cursor-pointer outline-none focus-visible:rounded-xl focus-visible:ring-2 focus-visible:ring-yolk"
             >
-              <img
+              <PixelImg
                 src="/assets/props/adoption-basket.png"
                 alt="Adoption basket"
                 draggable={false}
@@ -4916,6 +5150,7 @@ export function IsometricRoomStage({
       ) : null}
 
       {renderSelectedOverlay("cottage")}
+      {renderLiveEmoteBurst("cottage")}
     </div>
   );
 
@@ -4958,9 +5193,10 @@ export function IsometricRoomStage({
           WebkitTouchCallout: "none",
         }}
       >
-        <img
+        <PixelImg
           src={ANNEX_IMAGE}
           alt="East Wing: Stargazing Roof Deck, Pantry Kitchen, and Sunny Courtyard"
+          fetchPriority={sideBySide ? "high" : "low"}
           draggable={false}
           onContextMenu={(e) => e.preventDefault()}
           data-floor-layer="true"
@@ -5176,7 +5412,7 @@ export function IsometricRoomStage({
               aria-label={feastTray.completedAt ? "Replay completed feast" : "Join waiting pantry feast"}
               className="relative h-full w-full cursor-pointer outline-none focus-visible:rounded-xl focus-visible:ring-2 focus-visible:ring-yolk"
             >
-              <img
+              <PixelImg
                 src="/assets/props/feast-tray.png"
                 alt="Feast tray"
                 draggable={false}
@@ -5234,6 +5470,7 @@ export function IsometricRoomStage({
       </div>
 
       {renderSelectedOverlay("annex")}
+      {renderLiveEmoteBurst("annex")}
     </div>
   );
 

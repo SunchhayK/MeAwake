@@ -87,6 +87,12 @@ interface GeocodingResult {
 }
 
 const weatherCache = new Map<string, CacheEntry>();
+const inFlightWeather = new Map<string, Promise<CityWeather | null>>();
+let weatherCacheVersion = 1;
+
+export function getWeatherCacheVersion(): number {
+  return weatherCacheVersion;
+}
 
 /** Maps Open-Meteo WMO weather interpretation codes to a cozy weather kind. */
 export function wmoCodeToWeatherKind(code: number): WeatherKind {
@@ -122,6 +128,8 @@ export function isLookupableCity(cityLabel: string): boolean {
 
 export function clearWeatherCache(): void {
   weatherCache.clear();
+  inFlightWeather.clear();
+  weatherCacheVersion += 1;
 }
 
 function pruneCache(now: number): void {
@@ -190,9 +198,64 @@ function normalizeTempC(raw: unknown): number | null {
 function cacheFailure(cacheKey: string, now: number, failureTtlMs: number): null {
   if (failureTtlMs > 0) {
     pruneCache(now);
+    const prev = weatherCache.get(cacheKey);
     weatherCache.set(cacheKey, { value: null, expiresAt: now + failureTtlMs });
+    if (!prev || prev.value !== null) weatherCacheVersion += 1;
   }
   return null;
+}
+
+/**
+ * Non-blocking stale-while-revalidate weather lookup for hot room reads.
+ * Always returns in <0.01ms without waiting on Open-Meteo; if missing or stale,
+ * kicks off a single deduplicated background refresh and invokes `onFresh` when
+ * new weather arrives.
+ */
+export function getCachedCityWeather(
+  cityLabel: string | null | undefined,
+  opts: {
+    now?: number;
+    timeoutMs?: number;
+    onFresh?: (weather: CityWeather | null) => void;
+  } = {},
+): CityWeather | null {
+  if (typeof cityLabel !== "string") return null;
+  const trimmed = cityLabel.trim().replace(/\s+/g, " ");
+  if (!isLookupableCity(trimmed)) return null;
+
+  const now = opts.now ?? Date.now();
+  const cacheKey = normalizeCityKey(trimmed);
+  const cached = weatherCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+
+  // Trigger a non-blocking deduplicated background refresh deferred off the hot path (skip in tests).
+  if (
+    process.env.NODE_ENV !== "test" &&
+    !process.env.VITEST &&
+    typeof globalThis.fetch === "function" &&
+    !inFlightWeather.has(cacheKey)
+  ) {
+    const prevValue = cached?.value ?? null;
+    const triggerRefresh = () => {
+      if (inFlightWeather.has(cacheKey)) return;
+      void getCityWeather(trimmed, {
+        timeoutMs: opts.timeoutMs ?? WEATHER_FETCH_TIMEOUT_MS,
+        bypassCache: true,
+      })
+        .then((fresh) => {
+          if (fresh && (!prevValue || prevValue.kind !== fresh.kind || prevValue.tempC !== fresh.tempC)) {
+            opts.onFresh?.(fresh);
+          }
+        })
+        .catch(() => undefined);
+    };
+    if (typeof setImmediate === "function") setImmediate(triggerRefresh);
+    else setTimeout(triggerRefresh, 0);
+  }
+
+  return cached?.value ?? null;
 }
 
 /**
@@ -224,58 +287,74 @@ export async function getCityWeather(
 
   if (typeof fetchFn !== "function") return null;
 
+  const canDedupe = !opts.fetchImpl && !opts.bypassCache;
+  if (canDedupe) {
+    const pending = inFlightWeather.get(cacheKey);
+    if (pending) return pending;
+  }
+
   const segments = trimmed.split(",");
   const searchName = segments[0]?.trim() ?? trimmed;
   const regionHint = segments.slice(1).join(" ").trim();
 
-  try {
-    const geocodeUrl = `${GEOCODE_ENDPOINT}?name=${encodeURIComponent(searchName)}&count=5&language=en&format=json`;
-    const geoResponse = await fetchFn(geocodeUrl, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { Accept: "application/json" },
-    });
-    if (!geoResponse.ok) return cacheFailure(cacheKey, now, failureTtlMs);
+  const work = (async (): Promise<CityWeather | null> => {
+    try {
+      const geocodeUrl = `${GEOCODE_ENDPOINT}?name=${encodeURIComponent(searchName)}&count=5&language=en&format=json`;
+      const geoResponse = await fetchFn(geocodeUrl, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { Accept: "application/json" },
+      });
+      if (!geoResponse.ok) return cacheFailure(cacheKey, now, failureTtlMs);
 
-    const geoJson = (await geoResponse.json()) as { results?: unknown };
-    if (!Array.isArray(geoJson?.results) || geoJson.results.length === 0) {
+      const geoJson = (await geoResponse.json()) as { results?: unknown };
+      if (!Array.isArray(geoJson?.results) || geoJson.results.length === 0) {
+        return cacheFailure(cacheKey, now, failureTtlMs);
+      }
+
+      const coords = pickGeocodingResult(geoJson.results as GeocodingResult[], regionHint);
+      if (!coords) return cacheFailure(cacheKey, now, failureTtlMs);
+
+      const forecastUrl =
+        `${FORECAST_ENDPOINT}?latitude=${encodeURIComponent(String(coords.latitude))}` +
+        `&longitude=${encodeURIComponent(String(coords.longitude))}` +
+        `&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=auto`;
+
+      const forecastResponse = await fetchFn(forecastUrl, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { Accept: "application/json" },
+      });
+      if (!forecastResponse.ok) return cacheFailure(cacheKey, now, failureTtlMs);
+
+      const forecastJson = (await forecastResponse.json()) as {
+        current?: { temperature_2m?: unknown; weather_code?: unknown };
+      };
+      const weatherCode = forecastJson?.current?.weather_code;
+      if (typeof weatherCode !== "number" || !Number.isFinite(weatherCode)) {
+        return cacheFailure(cacheKey, now, failureTtlMs);
+      }
+
+      const kind = wmoCodeToWeatherKind(weatherCode);
+      const weather: CityWeather = {
+        cityLabel: trimmed,
+        kind,
+        tempC: normalizeTempC(forecastJson.current?.temperature_2m),
+        label: weatherKindLabel(kind),
+        fetchedAt: new Date(now).toISOString(),
+      };
+
+      pruneCache(now);
+      weatherCache.set(cacheKey, { value: weather, expiresAt: now + ttlMs });
+      weatherCacheVersion += 1;
+      return weather;
+    } catch {
       return cacheFailure(cacheKey, now, failureTtlMs);
+    } finally {
+      inFlightWeather.delete(cacheKey);
     }
+  })();
 
-    const coords = pickGeocodingResult(geoJson.results as GeocodingResult[], regionHint);
-    if (!coords) return cacheFailure(cacheKey, now, failureTtlMs);
-
-    const forecastUrl =
-      `${FORECAST_ENDPOINT}?latitude=${encodeURIComponent(String(coords.latitude))}` +
-      `&longitude=${encodeURIComponent(String(coords.longitude))}` +
-      `&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=auto`;
-
-    const forecastResponse = await fetchFn(forecastUrl, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { Accept: "application/json" },
-    });
-    if (!forecastResponse.ok) return cacheFailure(cacheKey, now, failureTtlMs);
-
-    const forecastJson = (await forecastResponse.json()) as {
-      current?: { temperature_2m?: unknown; weather_code?: unknown };
-    };
-    const weatherCode = forecastJson?.current?.weather_code;
-    if (typeof weatherCode !== "number" || !Number.isFinite(weatherCode)) {
-      return cacheFailure(cacheKey, now, failureTtlMs);
-    }
-
-    const kind = wmoCodeToWeatherKind(weatherCode);
-    const weather: CityWeather = {
-      cityLabel: trimmed,
-      kind,
-      tempC: normalizeTempC(forecastJson.current?.temperature_2m),
-      label: weatherKindLabel(kind),
-      fetchedAt: new Date(now).toISOString(),
-    };
-
-    pruneCache(now);
-    weatherCache.set(cacheKey, { value: weather, expiresAt: now + ttlMs });
-    return weather;
-  } catch {
-    return cacheFailure(cacheKey, now, failureTtlMs);
+  if (!opts.fetchImpl) {
+    inFlightWeather.set(cacheKey, work);
   }
+  return work;
 }

@@ -194,11 +194,60 @@ export async function endSession(): Promise<void> {
 }
 
 /** The signed-in house member for the current request, or null. */
+const AUTH_CACHE_TTL_MS = 15_000;
+const AUTH_CACHE_MAX = 500;
+
+interface AuthCacheEntry {
+  member: HouseMember;
+  expiresAt: number;
+}
+
+const globalForAuthCache = globalThis as unknown as {
+  __meawakeAuthCache?: Map<string, AuthCacheEntry>;
+};
+
+function getAuthCache(): Map<string, AuthCacheEntry> {
+  if (!globalForAuthCache.__meawakeAuthCache) {
+    globalForAuthCache.__meawakeAuthCache = new Map();
+  }
+  return globalForAuthCache.__meawakeAuthCache;
+}
+
+function authCacheEnabled(): boolean {
+  return !process.env.VITEST;
+}
+
+/** Invalidates cached auth entries for a single member, a whole house, or everyone. */
+export function invalidateAuthCache(opts?: { memberId?: string; houseId?: string }): void {
+  const cache = getAuthCache();
+  if (!opts || (!opts.memberId && !opts.houseId)) {
+    cache.clear();
+    return;
+  }
+  for (const [key, entry] of cache) {
+    if (
+      (opts.memberId && entry.member.id === opts.memberId) ||
+      (opts.houseId && entry.member.houseId === opts.houseId)
+    ) {
+      cache.delete(key);
+    }
+  }
+}
+
 export async function getCurrentPartner(): Promise<HouseMember | null> {
   const { cookies } = await import("next/headers");
   const store = await cookies();
   const session = verifySessionToken(store.get(SESSION_COOKIE_NAME)?.value);
   if (!session) return null;
+
+  const cacheKey = `${session.sub}:${session.houseId}:${session.slug}`;
+  const nowMs = Date.now();
+  if (authCacheEnabled()) {
+    const cached = getAuthCache().get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.member;
+    }
+  }
 
   const [{ getDb }, { houseMembers }, { and, eq }] = await Promise.all([
     import("@/db"),
@@ -216,5 +265,17 @@ export async function getCurrentPartner(): Promise<HouseMember | null> {
       ),
     )
     .limit(1);
-  return member ?? null;
+  if (!member) {
+    getAuthCache().delete(cacheKey);
+    return null;
+  }
+  if (authCacheEnabled()) {
+    const cache = getAuthCache();
+    if (cache.size >= AUTH_CACHE_MAX) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) cache.delete(oldestKey);
+    }
+    cache.set(cacheKey, { member, expiresAt: nowMs + AUTH_CACHE_TTL_MS });
+  }
+  return member;
 }

@@ -1,9 +1,10 @@
 "use client";
 
-import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
+import { memo, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import type { PetSpecies } from "@/lib/pets";
 import type { PetStage } from "@/lib/game/progression";
 import type { Facing } from "./duck-ai";
+import { PixelImg } from "./pixel-ui";
 import {
   anchorStyle,
   duckSleepEyelids,
@@ -147,7 +148,7 @@ export function duckCoatFilter(species: PetSpecies, coat?: string | null): strin
  * Reusable pixel-art actor for any MeAwake pet (Duck, Cat, Bunny, Frog, Corgi).
  * Uses `overflow-visible` so tall hats sit cleanly above the 256x256 frame.
  */
-export function PetActorView({
+export const PetActorView = memo(function PetActorView({
   species,
   coat,
   stage,
@@ -245,7 +246,7 @@ export function PetActorView({
           }`}
           style={{ transform: flipStyle }}
         >
-          <img
+          <PixelImg
             src={spriteSrc}
             alt=""
             draggable={false}
@@ -257,7 +258,7 @@ export function PetActorView({
           />
           {sleepEyelids ? <DuckSleepEyelids spec={sleepEyelids} /> : null}
           {wearables.map((w) => (
-            <img
+            <PixelImg
               key={w.id}
               data-pet-wearable={w.kind}
               src={w.assetPath}
@@ -337,4 +338,4 @@ export function PetActorView({
       {children}
     </div>
   );
-}
+});

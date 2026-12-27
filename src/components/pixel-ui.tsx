@@ -1,6 +1,30 @@
 "use client";
 
-import { useEffect, useId, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, type ButtonHTMLAttributes, type CSSProperties, type ImgHTMLAttributes, type ReactNode } from "react";
+
+/**
+ * Renders a crisp pixel sprite using its bit-exact lossless WebP sibling when
+ * available under `/assets/*.png`, keeping the `<img src>` attribute intact for
+ * fallback and selector compatibility.
+ */
+export function PixelImg({
+  src,
+  alt = "",
+  decoding = "async",
+  ...rest
+}: Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: string }) {
+  const hasWebp = src.startsWith("/assets/") && src.endsWith(".png") && !src.includes("/raw/");
+  if (!hasWebp) {
+    return <img src={src} alt={alt} decoding={decoding} {...rest} />;
+  }
+  const webpSrc = `${src.slice(0, -4)}.webp`;
+  return (
+    <picture className="contents">
+      <source srcSet={webpSrc} type="image/webp" />
+      <img src={src} alt={alt} decoding={decoding} {...rest} />
+    </picture>
+  );
+}
 
 /** Keyframes shared by every screen. Kept here so globals.css stays untouched. */
 export function PixelStyles() {

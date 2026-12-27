@@ -1,5 +1,7 @@
+import { NextResponse } from "next/server";
 import { handle, jsonOk, requirePartner } from "@/lib/server/http";
-import { buildRoomState, getHouseSyncState } from "@/lib/server/room-state";
+import { getCachedRoomJson } from "@/lib/server/room-snapshot";
+import { buildRoomState, computeSyncToken, getHouseSyncState } from "@/lib/server/room-state";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,6 +26,19 @@ export async function GET(request: Request) {
         });
       }
     }
+
+    // Fast path: serve pre-serialized JSON directly from coherent snapshot cache.
+    const cachedJson = getCachedRoomJson(member.id, new Date(), computeSyncToken);
+    if (cachedJson) {
+      return new NextResponse(cachedJson, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
     return jsonOk(await buildRoomState(member.id));
   });
 }

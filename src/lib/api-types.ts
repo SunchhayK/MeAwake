@@ -14,7 +14,7 @@ import type { ChapterState, ChapterType } from "@/lib/game/countdown";
 import type { PetStage } from "@/lib/game/progression";
 import type { PetMood } from "@/lib/game/streak";
 import type { PetSpecies, PetTemperament, TreatType } from "@/lib/pets";
-import type { RoomId } from "@/lib/room-slots";
+import type { RoomId, WingId } from "@/lib/room-slots";
 import type { CityWeather } from "@/lib/server/weather";
 
 export type {
@@ -29,6 +29,7 @@ export type {
   PetSpecies,
   PetTemperament,
   RoomId,
+  WingId,
   StoredActivityType,
   StoredPetStage,
   TreatType,
@@ -423,3 +424,102 @@ export interface RegenerateInviteResponse {
   inviteToken: string;
   joinPath: string;
 }
+
+// ---------------------------------------------------------------------------
+// Real-time multiplayer & live presence
+
+export type PresenceActivity =
+  | "viewing"
+  | "decorating"
+  | "prompt"
+  | "pantry"
+  | "gifts"
+  | "shop"
+  | "adoption"
+  | "memories"
+  | "journey"
+  | "quests"
+  | "pet";
+
+export type LiveEmoteKind = "wave" | "heart" | "hug" | "sparkle" | "music";
+
+export interface LiveMemberPresence {
+  memberId: string;
+  slug: PartnerSlug;
+  name: string;
+  avatarKey: AvatarKey;
+  online: boolean;
+  room: RoomId;
+  wing: WingId;
+  activity: PresenceActivity;
+  updatedAt: string;
+}
+
+export type HouseUpdateKind =
+  | "checkin"
+  | "photo"
+  | "prompt"
+  | "moment"
+  | "pet"
+  | "pet_move"
+  | "treat"
+  | "feast"
+  | "gift_hide"
+  | "gift_find"
+  | "shop"
+  | "adoption_pick"
+  | "adoption_reveal"
+  | "egg_warm"
+  | "egg_hatch"
+  | "chapter"
+  | "settings"
+  | "partner_joined"
+  | "partner_left"
+  | "evolution"
+  | "weather";
+
+export type HouseRealtimeEvent =
+  | {
+      type: "snapshot";
+      members: LiveMemberPresence[];
+      serverTime: string;
+    }
+  | {
+      type: "presence";
+      houseId: string;
+      member: LiveMemberPresence;
+      serverTime: string;
+    }
+  | {
+      type: "house_update";
+      houseId: string;
+      revision: number;
+      actorSlug: PartnerSlug;
+      actorName: string;
+      kind: HouseUpdateKind;
+      summary?: string;
+      room?: RoomId;
+      petId?: string;
+      celebrate?: boolean;
+      serverTime: string;
+    }
+  | {
+      type: "emote";
+      houseId: string;
+      actorSlug: PartnerSlug;
+      actorName: string;
+      actorAvatarKey: AvatarKey;
+      emote: LiveEmoteKind;
+      room: RoomId;
+      wing: WingId;
+      serverTime: string;
+    }
+  | {
+      type: "pet_pat";
+      houseId: string;
+      actorSlug: PartnerSlug;
+      actorName: string;
+      petId: string;
+      room: RoomId;
+      serverTime: string;
+    };

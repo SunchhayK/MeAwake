@@ -12,7 +12,9 @@ function createPool(): Pool {
   if (!connectionString) {
     throw new Error("DATABASE_URL is not set. Copy .env.example to .env.local first.");
   }
-  return new Pool({ connectionString, max: 5, idleTimeoutMillis: 30_000 });
+  const parsedMax = Number(process.env.PG_POOL_MAX);
+  const max = Number.isFinite(parsedMax) && parsedMax >= 2 ? Math.min(50, Math.floor(parsedMax)) : 12;
+  return new Pool({ connectionString, max, idleTimeoutMillis: 30_000 });
 }
 
 /** Lazily created so importing this module never needs a database. */

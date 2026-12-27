@@ -16,12 +16,14 @@ import {
 } from "@/db/catalog";
 import { houseMembers, houses, pets, promptEntries, quests, type HouseMember } from "@/db/schema";
 import type { InvitePreviewDTO, OnboardingStatusDTO, RoomStateResponse } from "@/lib/api-types";
-import { hashPasscode } from "@/lib/auth";
+import { hashPasscode, invalidateAuthCache } from "@/lib/auth";
 import { promptForCycle } from "@/lib/game/prompts";
 import { buildQuestRows } from "@/lib/game/quests";
 import { getLocalCycleDate } from "@/lib/game/streak";
 import { addDays } from "@/lib/game/time";
 import { ApiError, conflict, notFound } from "./errors";
+import { publishHouseUpdate } from "./realtime";
+import { invalidateHouseCache, invalidateOtherHouseMembers } from "./room-snapshot";
 import { buildRoomState, joinPathForToken } from "./room-state";
 import { isInviteTokenShape, type OnboardingInput, type PartnerProfileInput } from "./validation";
 
@@ -261,7 +263,19 @@ export async function joinInvite(
     return created;
   });
 
-  return { partner: member, state: await buildRoomState(member.id, now) };
+  invalidateAuthCache({ houseId: member.houseId });
+  const state = await buildRoomState(member.id, now, { bypassRead: true });
+  invalidateOtherHouseMembers(state.house.id, member.id);
+  publishHouseUpdate({
+    houseId: state.house.id,
+    revision: state.house.revision,
+    actorSlug: member.slug,
+    actorName: member.name,
+    kind: "partner_joined",
+    celebrate: true,
+    summary: `${member.name} joined the homestead! 🎉`,
+  });
+  return { partner: member, state };
 }
 
 /** Replaces the open invite token for the caller's house. Only Partner 1 may do this before Partner 2 joins. */
@@ -293,5 +307,6 @@ export async function regenerateInvite(
       .where(eq(houses.id, house.id));
   });
 
+  invalidateHouseCache(member.houseId);
   return { inviteToken, joinPath: joinPathForToken(inviteToken) };
 }
