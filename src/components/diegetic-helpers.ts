@@ -5,6 +5,14 @@ import {
   STAGE_UNLOCK_LEVELS,
   type PetStage,
 } from "@/lib/game/progression";
+import { CYCLE_RESET_HOUR } from "@/lib/game/streak";
+import {
+  addDays,
+  formatCycleDate,
+  getZonedParts,
+  isValidTimeZone,
+  zonedTimeToUtc,
+} from "@/lib/game/time";
 import type { RoomId } from "@/lib/room-slots";
 import { STAGE_FULL_NAME } from "./sprite-layout";
 
@@ -31,6 +39,50 @@ export function formatClock(date: Date, timeZone: string): string {
     clockFormatters.set(timeZone, formatter);
   }
   return formatter.format(date);
+}
+
+/** Returns the split bowl prop image matching the viewer's side (front-left) vs partner's side (back-right). */
+export function bowlAssetPath(mineFed: boolean, otherFed: boolean): string {
+  if (mineFed && otherFed) return "/assets/props/bowl-full.png";
+  if (mineFed && !otherFed) return "/assets/props/bowl-half.png";
+  if (!mineFed && otherFed) return "/assets/props/bowl-half-right.png";
+  return "/assets/props/bowl-empty.png";
+}
+
+function resolveCycleTimeZone(timeZone: string): string {
+  if (isValidTimeZone(timeZone)) return timeZone;
+  try {
+    const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (localTz && isValidTimeZone(localTz)) return localTz;
+  } catch {
+    // Fallback below.
+  }
+  return "UTC";
+}
+
+/** Milliseconds until the next 4:00 AM local cycle rollover in `timeZone`. */
+export function msUntilNextCycleReset(now: Date, timeZone: string): number {
+  const effectiveTz = resolveCycleTimeZone(timeZone);
+  const parts = getZonedParts(now, effectiveTz);
+  const today = formatCycleDate(parts.year, parts.month, parts.day);
+  const nextResetDate = parts.hour < CYCLE_RESET_HOUR ? today : addDays(today, 1);
+  let nextResetUtc = zonedTimeToUtc(nextResetDate, effectiveTz, CYCLE_RESET_HOUR, 0);
+  let diff = nextResetUtc.getTime() - now.getTime();
+  if (diff <= 0) {
+    nextResetUtc = zonedTimeToUtc(addDays(nextResetDate, 1), effectiveTz, CYCLE_RESET_HOUR, 0);
+    diff = nextResetUtc.getTime() - now.getTime();
+  }
+  return Math.max(0, diff);
+}
+
+/** Human-friendly countdown until the next 4:00 AM local rollover (e.g. "in 8h 20m", "in 45m", "in 9h"). */
+export function formatTimeUntilCycleReset(now: Date, timeZone: string): string {
+  const totalMinutes = Math.max(1, Math.ceil(msUntilNextCycleReset(now, timeZone) / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours <= 0) return `in ${mins}m`;
+  if (mins === 0) return `in ${hours}h`;
+  return `in ${hours}h ${mins}m`;
 }
 
 /** True between 06:00 and 18:59 in the formatted `HH:MM` clock string. */
@@ -172,7 +224,7 @@ export function isDuckNearBowl(
   pos: { x: number; y: number },
 ): boolean {
   if (room !== "living") return false;
-  return activity === "eating" || (pos.x < 49.2 && pos.y > 80.5);
+  return activity === "eating" || (pos.x < 43.2 && pos.y > 82.8);
 }
 
 /**

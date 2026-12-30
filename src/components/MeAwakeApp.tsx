@@ -31,6 +31,7 @@ import {
 } from "@/lib/room-slots";
 import type { ActionKind } from "./ActionModals";
 import { ApiRequestError, apiRequest, errorMessage } from "./api-client";
+import { msUntilNextCycleReset } from "./diegetic-helpers";
 import { HouseSheet } from "./HouseSheet";
 import { CopyInviteButton, useInviteUrl } from "./invite-ui";
 import {
@@ -280,6 +281,7 @@ export function MeAwakeApp({ initialRoom = null }: MeAwakeAppProps) {
   const lastLoadedAtRef = useRef<number>(initialRoom ? Date.now() : 0);
   const prevPetRoomsRef = useRef<Map<string, RoomId>>(buildInitialPetRoomMap(initialRoom));
   const inFlightMoveRef = useRef(0);
+  const quickPourPendingRef = useRef(false);
   const mutationVersionRef = useRef(0);
   const lastRealtimeToastAtRef = useRef<number>(0);
   const emoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -528,7 +530,7 @@ export function MeAwakeApp({ initialRoom = null }: MeAwakeAppProps) {
           lastRealtimeToastAtRef.current = Date.now();
           showToast(ev.summary);
         }
-        if (ev.kind === "checkin" || ev.kind === "photo" || ev.kind === "moment") {
+        if (ev.kind === "checkin" || ev.kind === "photo" || ev.kind === "moment" || ev.kind === "prompt") {
           playPourKibble();
           setFeedReactKey((k) => k + 1);
         } else if (ev.kind === "gift_hide" || ev.kind === "gift_find") {
@@ -634,6 +636,30 @@ export function MeAwakeApp({ initialRoom = null }: MeAwakeAppProps) {
     };
   }, []);
 
+  // Immediately refresh right after the viewer's 4:00 AM local cycle rollover so an open tab empties the bowl on time.
+  const viewerTimezone = room?.currentPartner.timezone ?? null;
+  useEffect(() => {
+    if (!viewerTimezone) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    const schedule = () => {
+      const delayMs = Math.min(
+        24 * 60 * 60 * 1000,
+        Math.max(1500, msUntilNextCycleReset(new Date(), viewerTimezone) + 1500),
+      );
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        void load({ force: true });
+        schedule();
+      }, delayMs);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [viewerTimezone, load]);
+
   // Initial scroll centers the starter duck's floor
   useEffect(() => {
     if (!room || didInitialScrollRef.current) return;
@@ -717,7 +743,7 @@ export function MeAwakeApp({ initialRoom = null }: MeAwakeAppProps) {
         showToast("The egg stays cozy in 1F Living until it hatches! 🥚");
         return;
       }
-      if (targetPet.room === targetRoom) return;
+      if (targetPet.room === targetRoom || prevPetRoomsRef.current.get(targetPet.id) === targetRoom) return;
 
       const prevRoom = targetPet.room;
       const prevMovedBy = targetPet.movedBy;
@@ -861,18 +887,25 @@ export function MeAwakeApp({ initialRoom = null }: MeAwakeAppProps) {
     [applyMutation, focusRoom, showToast],
   );
 
-  const onQuickPour = useCallback(() => {
-    if (!room) return;
+  const onQuickPour = useCallback(async (): Promise<boolean> => {
+    if (!room || quickPourPendingRef.current) return false;
+    quickPourPendingRef.current = true;
     const guessed = guessAwakeStatus(room.currentPartner.timezone);
-    apiRequest<MutationResponse>("/api/activities", "POST", { type: "checkin", awakeStatus: guessed })
-      .then((res) => {
-        applyMutation(res);
-        setFeedReactKey((k) => k + 1);
-        showToast(res.feedback.message || "Poured kibble! 🌾");
-      })
-      .catch((e) => {
-        if (!handleAuthError(e)) showToast(errorMessage(e));
+    try {
+      const res = await apiRequest<MutationResponse>("/api/activities", "POST", {
+        type: "checkin",
+        awakeStatus: guessed,
       });
+      applyMutation(res);
+      setFeedReactKey((k) => k + 1);
+      showToast(res.feedback.message || "Poured kibble! 🌾");
+      return true;
+    } catch (e) {
+      if (!handleAuthError(e)) showToast(errorMessage(e));
+      return false;
+    } finally {
+      quickPourPendingRef.current = false;
+    }
   }, [applyMutation, handleAuthError, room, showToast]);
 
   const onPet = useCallback(() => {

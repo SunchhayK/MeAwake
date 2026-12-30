@@ -313,32 +313,44 @@ function closestPointOnSegment(p: Point, a: Point, b: Point): Point {
   return { x: a.x + t * dx, y: a.y + t * (b.y - a.y) };
 }
 
-/** Static obstacle footprints (% of 756x1344 house-cottage.png) so ducks walk cleanly around props. */
-export const OBSTACLES: Record<"bowl" | "bed" | "suitcase", ObstacleEllipse> = {
+/** Static obstacle footprints (% of 756x1344 house-cottage.png / house-annex.png) so pets walk cleanly around props. */
+export const OBSTACLES: Record<
+  "bowl" | "bed" | "suitcase" | "adoptionBasket" | "feastTray",
+  ObstacleEllipse
+> = {
   bowl: { id: "bowl", cx: 35.45, cy: 85.9, rx: 4.5, ry: 1.35 },
   bed: { id: "bed", cx: 50.0, cy: 78.6, rx: 6.4, ry: 1.2 },
   suitcase: { id: "suitcase", cx: 29.37, cy: 83.6, rx: 4.2, ry: 1.3 },
+  adoptionBasket: { id: "adoptionBasket", cx: 56.5, cy: 89.3, rx: 4.8, ry: 1.4 },
+  feastTray: { id: "feastTray", cx: 52.0, cy: 86.3, rx: 5.0, ry: 1.45 },
 };
 
-export function getActiveObstacles(
-  opts: {
-    room?: RoomId;
-    hasSuitcase?: boolean;
-    includeBed?: boolean;
-    extraObstacles?: readonly ObstacleEllipse[];
-  } = {},
-): ObstacleEllipse[] {
+export interface ActiveObstaclesInput {
+  room?: RoomId;
+  hasSuitcase?: boolean;
+  hasAdoptionBasket?: boolean;
+  hasFeastTray?: boolean;
+  includeBed?: boolean;
+  extraObstacles?: readonly ObstacleEllipse[];
+}
+
+export function getActiveObstacles(opts: ActiveObstaclesInput = {}): ObstacleEllipse[] {
   const room = opts.room ?? "living";
   const list: ObstacleEllipse[] = [];
   if (room === "living") {
     list.push(OBSTACLES.bowl);
     if (opts.includeBed !== false) list.push(OBSTACLES.bed);
     if (opts.hasSuitcase) list.push(OBSTACLES.suitcase);
+    if (opts.hasAdoptionBasket) list.push(OBSTACLES.adoptionBasket);
   } else if (room === "garden") {
     list.push(POND_RIM_OBSTACLE);
+  } else if (room === "courtyard") {
+    if (opts.hasFeastTray) list.push(OBSTACLES.feastTray);
   }
   if (opts.extraObstacles) {
-    for (const obs of opts.extraObstacles) list.push(obs);
+    for (const obs of opts.extraObstacles) {
+      if (!list.some((existing) => existing.id === obs.id)) list.push(obs);
+    }
   }
   return list;
 }
@@ -744,6 +756,8 @@ export interface FloorTransferOptions {
   intoBed?: boolean;
   intoPond?: boolean;
   hasSuitcase?: boolean;
+  hasAdoptionBasket?: boolean;
+  hasFeastTray?: boolean;
   extraObstaclesByRoom?: Partial<Record<RoomId, readonly ObstacleEllipse[]>>;
 }
 
@@ -807,6 +821,8 @@ function buildFloorTransfer(
         intoBed: opts.intoBed,
         intoPond: opts.intoPond,
         hasSuitcase: opts.hasSuitcase,
+        hasAdoptionBasket: opts.hasAdoptionBasket,
+        hasFeastTray: opts.hasFeastTray,
         extraObstacles: opts.extraObstaclesByRoom?.[toRoom],
       },
     );
@@ -828,12 +844,16 @@ function buildFloorTransfer(
   const fromObs = getActiveObstacles({
     room: fromRoom,
     hasSuitcase: fromRoom === "living" && opts.hasSuitcase,
+    hasAdoptionBasket: fromRoom === "living" && opts.hasAdoptionBasket,
+    hasFeastTray: fromRoom === "courtyard" && opts.hasFeastTray,
     includeBed: false,
     extraObstacles: opts.extraObstaclesByRoom?.[fromRoom],
   });
   const toObs = getActiveObstacles({
     room: toRoom,
     hasSuitcase: toRoom === "living" && opts.hasSuitcase,
+    hasAdoptionBasket: toRoom === "living" && opts.hasAdoptionBasket,
+    hasFeastTray: toRoom === "courtyard" && opts.hasFeastTray,
     includeBed: false,
     extraObstacles: opts.extraObstaclesByRoom?.[toRoom],
   });
@@ -944,6 +964,8 @@ export function replanDuringClimb(
   const toObs = getActiveObstacles({
     room: targetRoom,
     hasSuitcase: targetRoom === "living" && opts.hasSuitcase,
+    hasAdoptionBasket: targetRoom === "living" && opts.hasAdoptionBasket,
+    hasFeastTray: targetRoom === "courtyard" && opts.hasFeastTray,
     includeBed: false,
     extraObstacles: opts.extraObstaclesByRoom?.[targetRoom],
   });
@@ -1063,6 +1085,8 @@ export function replanDuringClimb(
     const bridgeObs = getActiveObstacles({
       room: wingTarget,
       hasSuitcase: wingTarget === "living" && opts.hasSuitcase,
+      hasAdoptionBasket: wingTarget === "living" && opts.hasAdoptionBasket,
+      hasFeastTray: wingTarget === "courtyard" && opts.hasFeastTray,
       includeBed: false,
       extraObstacles: opts.extraObstaclesByRoom?.[wingTarget],
     });
@@ -1100,6 +1124,8 @@ export function planWalkTo(
     intoBed?: boolean;
     intoPond?: boolean;
     hasSuitcase?: boolean;
+    hasAdoptionBasket?: boolean;
+    hasFeastTray?: boolean;
     obstacles?: readonly ObstacleEllipse[];
     extraObstacles?: readonly ObstacleEllipse[];
   } = {},
@@ -1110,6 +1136,8 @@ export function planWalkTo(
     getActiveObstacles({
       room,
       hasSuitcase: opts.hasSuitcase,
+      hasAdoptionBasket: opts.hasAdoptionBasket,
+      hasFeastTray: opts.hasFeastTray,
       includeBed: false,
       extraObstacles: opts.extraObstacles,
     });
@@ -1287,6 +1315,8 @@ export interface RoamContext {
   petMood: "radiant" | "happy" | "waiting" | "sleepy" | "hibernating" | string;
   lastPoi: PoiId | null;
   hasSuitcase?: boolean;
+  hasAdoptionBasket?: boolean;
+  hasFeastTray?: boolean;
   inBed?: boolean;
   inPond?: boolean;
   extraObstacles?: readonly ObstacleEllipse[];
@@ -1312,7 +1342,11 @@ export function chooseNextRoomBehavior(
   }
 
   const r = rng();
-  const obstacles = getActiveObstacles({ room, extraObstacles: ctx.extraObstacles });
+  const obstacles = getActiveObstacles({
+    room,
+    hasFeastTray: room === "courtyard" && ctx.hasFeastTray,
+    extraObstacles: ctx.extraObstacles,
+  });
 
   if (room === "garden") {
     if (ctx.inPond) {
@@ -1481,6 +1515,7 @@ export function chooseNextBehavior(ctx: RoamContext, rng: () => number = Math.ra
     const obstacles = getActiveObstacles({
       room: "living",
       hasSuitcase: ctx.hasSuitcase,
+      hasAdoptionBasket: ctx.hasAdoptionBasket,
       includeBed: false,
       extraObstacles: ctx.extraObstacles,
     });
