@@ -24,8 +24,10 @@ import type {
   PetDTO,
   RoomItemDTO,
   RoomStateResponse,
+  TreatType,
   VinylSongRecord,
 } from "@/lib/api-types";
+import { addDays } from "@/lib/game/time";
 import { SPECIES_CATALOG, TREAT_META, companionStageForBowls, COMPANION_GROWN_FULL_BOWLS } from "@/lib/pets";
 import {
   ROOMS,
@@ -41,9 +43,11 @@ import type { ActionKind } from "./ActionModals";
 import { apiRequest, errorMessage } from "./api-client";
 import { DecorItemView, type DecorToggleState } from "./DecorItemView";
 import {
+  bowlAssetPath,
   computeQuestCounts,
   computeSpeechBubblePlacement,
   formatClock,
+  formatTimeUntilCycleReset,
   isDaylightTime,
   isDuckNearBowl,
   type BoxRect,
@@ -60,6 +64,7 @@ import {
   LOFT_POIS,
   NAP_MAX_MS,
   NAP_MIN_MS,
+  OBSTACLES,
   OBSERVATORY_POIS,
   POIS,
   POND_CENTER,
@@ -270,7 +275,7 @@ const GIFT_HOTSPOT_COORDS: Readonly<Record<string, Point>> = {
   "living:shelf": { x: 44.0, y: 70.0 },
   "living:bed": { x: 50.0, y: 77.2 },
   "living:plant": { x: 72.0, y: 80.5 },
-  "living:bowl": { x: 35.5, y: 85.2 },
+  "living:bowl": { x: 26.8, y: 86.2 },
   "living:suitcase": { x: 29.4, y: 82.8 },
   "living:rug": { x: 49.8, y: 86.0 },
   // West Wing: 2F Loft
@@ -638,7 +643,7 @@ export interface IsometricRoomStageProps {
   onStateUpdate?: (state: RoomStateResponse) => void;
   onMutation?: (res: MutationResponse) => void;
   onAuthError?: (e: unknown) => boolean;
-  onQuickPour?: () => void;
+  onQuickPour?: () => void | boolean | Promise<boolean | void>;
   armedTreatId?: string | null;
   onCancelArmedTreat?: () => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
@@ -729,6 +734,22 @@ export function IsometricRoomStage({
   const otherFirstName = otherPartner.name.split(/\s+/)[0] || otherPartner.name;
   const mineFed = viewerIsYou ? bowl.youFed : bowl.partnerFed;
   const otherFed = viewerIsYou ? bowl.partnerFed : bowl.youFed;
+  const bowlExt = bowl as typeof bowl & {
+    activeCycle?: string;
+    lastCompletedCycle?: string | null;
+  };
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const yesterdayBowlFilled = Boolean(
+    !mineFed &&
+      !otherFed &&
+      bowlExt.activeCycle &&
+      bowlExt.lastCompletedCycle &&
+      isoDateRe.test(bowlExt.activeCycle) &&
+      isoDateRe.test(bowlExt.lastCompletedCycle) &&
+      addDays(bowlExt.lastCompletedCycle, 1) === bowlExt.activeCycle,
+  );
+  const showAdoptionBasket = availableAdoptionCount > 0 || Boolean(house?.pendingAdoption);
+  const showFeastTray = Boolean(house?.feastTray);
 
   // Fallback starter pet synthesis just in case a legacy test omits pets[]
   const allPets: readonly PetDTO[] = useMemo(() => {
@@ -877,8 +898,10 @@ export function IsometricRoomStage({
         if (o) map[floorId].push(o);
       }
     }
+    if (showAdoptionBasket) map.living.push(OBSTACLES.adoptionBasket);
+    if (showFeastTray) map.courtyard.push(OBSTACLES.feastTray);
     return map;
-  }, [placedByRoom]);
+  }, [placedByRoom, showAdoptionBasket, showFeastTray]);
 
   const furnitureByWing = useMemo<Record<WingId, PlacedEntry[]>>(
     () => ({
@@ -934,6 +957,11 @@ export function IsometricRoomStage({
   reducedRef.current = reducedMotion;
   const showSuitcaseRef = useRef(showSuitcase);
   showSuitcaseRef.current = showSuitcase;
+  const showAdoptionBasketRef = useRef(showAdoptionBasket);
+  showAdoptionBasketRef.current = showAdoptionBasket;
+  const showFeastTrayRef = useRef(showFeastTray);
+  showFeastTrayRef.current = showFeastTray;
+  const quickPourPendingRef = useRef(false);
   const obstaclesByRoomRef = useRef(obstaclesByRoom);
   obstaclesByRoomRef.current = obstaclesByRoom;
   const decorateModeRef = useRef(decorateMode);
@@ -1085,7 +1113,17 @@ export function IsometricRoomStage({
   const [dragTreat, setDragTreat] = useState<{ wing: WingId; room: RoomId; pos: Point; treatId: string | null } | null>(null);
   const dragTreatRef = useRef<{ wing: WingId; room: RoomId; pos: Point; treatId: string | null } | null>(null);
   dragTreatRef.current = dragTreat;
-  const [tossedTreat, setTossedTreat] = useState<{ id: number; wing: WingId; x: number; y: number } | null>(null);
+  const [tossedTreats, setTossedTreats] = useState<
+    Array<{
+      id: string;
+      petId: string;
+      wing: WingId;
+      room: RoomId;
+      pos: Point;
+      treatType: TreatType | null;
+      treatId?: string | null;
+    }>
+  >([]);
   const bowlDragRef = useRef<{ id: number; startX: number; startY: number; dragging: boolean } | null>(null);
 
   // Discoveries & particles
@@ -1716,7 +1754,7 @@ export function IsometricRoomStage({
     eatTimersRef.current.delete(petId);
     munchIntervalsRef.current.delete(petId);
     treatEatTargetRef.current.delete(petId);
-    if (!keepTreat) setTossedTreat(null);
+    if (!keepTreat) setTossedTreats((prev) => prev.filter((t) => t.petId !== petId));
   }, []);
 
   const schedulePetRoam = useCallback((petId: string, minMs = 4500, maxMs = 9000) => {
@@ -1732,7 +1770,7 @@ export function IsometricRoomStage({
       const info = treatEatTargetRef.current.get(petId);
       const origin = info?.pos;
       const pet = allPetsRef.current.find((p) => p.id === petId);
-      if (isTossedTreat) setTossedTreat(null);
+      if (isTossedTreat) setTossedTreats((prev) => prev.filter((t) => t.petId !== petId));
       playEat();
       spawnCrumbs(wing, origin);
 
@@ -1846,6 +1884,8 @@ export function IsometricRoomStage({
         const obstacles = getActiveObstacles({
           room: curRoom,
           hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+          hasAdoptionBasket: curRoom === "living" && showAdoptionBasketRef.current,
+          hasFeastTray: curRoom === "courtyard" && showFeastTrayRef.current,
           includeBed: false,
           extraObstacles: obstaclesByRoomRef.current[curRoom],
         });
@@ -1897,6 +1937,8 @@ export function IsometricRoomStage({
             intoBed: opts.intoBed,
             intoPond: opts.intoPond,
             hasSuitcase: showSuitcaseRef.current,
+            hasAdoptionBasket: showAdoptionBasketRef.current,
+            hasFeastTray: showFeastTrayRef.current,
             extraObstaclesByRoom: obstaclesByRoomRef.current,
           })
         : planWalkTo(cur, target, {
@@ -1904,6 +1946,8 @@ export function IsometricRoomStage({
             room: curRoom,
             speed,
             hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+            hasAdoptionBasket: curRoom === "living" && showAdoptionBasketRef.current,
+            hasFeastTray: curRoom === "courtyard" && showFeastTrayRef.current,
             extraObstacles: obstaclesByRoomRef.current[curRoom],
           });
       motionsRef.current.set(petId, next);
@@ -1931,6 +1975,92 @@ export function IsometricRoomStage({
       onMovePet(targetRoom, intent, petId);
     },
     [onMovePet, onNotify, sayLocal],
+  );
+
+  // Visually retargets an upstairs/mid-transfer starter duck straight to the 1F bowl
+  // without sending a redundant POST /api/pet/move when the server already has it in "living".
+  const redirectPetToLivingBowl = useCallback(
+    (petId: string, opts: { munch: boolean; openMenu?: boolean }) => {
+      const pet = allPetsRef.current.find((p) => p.id === petId);
+      if (!pet) return;
+      if (pet.isStarter && (isStarterEggRef.current || hatchingRef.current)) return;
+
+      const curRoom = petRoomsRef.current.get(petId) ?? pet.room;
+      const existingPlan = transferPlansRef.current.get(petId);
+      const keepEating =
+        opts.munch ||
+        existingPlan?.legs[existingPlan.legs.length - 1]?.motion.onArrive === "eating";
+      const arriveActivity: DuckActivity = keepEating ? "eating" : "idle";
+
+      if (opts.openMenu) {
+        pendingArrivalRef.current = {
+          petId,
+          room: "living",
+          intent: { kind: "bowl", openMenu: true, munch: keepEating },
+        };
+      } else if (
+        pendingArrivalRef.current?.petId === petId &&
+        pendingArrivalRef.current?.room === "living"
+      ) {
+        pendingArrivalRef.current = null;
+      }
+
+      if (reducedRef.current) {
+        const jumped: DuckMotionState = {
+          ...createInitialDuckState(POIS.bowl),
+          facing: "left",
+          activity: arriveActivity,
+          targetPoi: "bowl",
+          inBed: false,
+          inPond: false,
+        };
+        transferPlansRef.current.delete(petId);
+        motionsRef.current.set(petId, jumped);
+        petRoomsRef.current.set(petId, "living");
+        commitPetUi(petId, jumped, "living");
+        if (opts.openMenu) {
+          pendingArrivalRef.current = null;
+          if (!bowlMenuOpenRef.current) {
+            setBowlMenuOpen(true);
+            computeBowlMenuAnchor();
+          }
+        }
+        if (keepEating) {
+          startEatingChoreography(petId, "cottage", false);
+        } else {
+          schedulePetRoam(petId, 5000, 9000);
+        }
+        return;
+      }
+
+      stopEating(petId);
+      const curMotion = motionsRef.current.get(petId) ?? createInitialDuckState(roomHomePoint(curRoom));
+      const nextPlan = retargetRoomTransfer(
+        existingPlan,
+        curMotion,
+        curRoom,
+        "living",
+        POIS.bowl,
+        {
+          speed: RUN_SPEED,
+          onArrive: arriveActivity,
+          arriveFacing: "left",
+          targetPoi: "bowl",
+          hasSuitcase: showSuitcaseRef.current,
+          hasAdoptionBasket: showAdoptionBasketRef.current,
+          hasFeastTray: showFeastTrayRef.current,
+          extraObstaclesByRoom: obstaclesByRoomRef.current,
+        },
+      );
+      const firstLeg = nextPlan.legs[0]!;
+      transferPlansRef.current.set(petId, nextPlan);
+      motionsRef.current.set(petId, firstLeg.motion);
+      petRoomsRef.current.set(petId, firstLeg.room);
+      walkCommandedRef.current.set(petId, true);
+      commitPetUi(petId, firstLeg.motion, firstLeg.room);
+      schedulePetRoam(petId, 6500, 10500);
+    },
+    [commitPetUi, computeBowlMenuAnchor, schedulePetRoam, startEatingChoreography, stopEating],
   );
 
   // React whenever any pet's persisted server room changes (local move or partner moved it!)
@@ -1997,8 +2127,10 @@ export function IsometricRoomStage({
           targetPoi = "bowl";
           if (pending.openMenu) {
             requestAnimationFrame(() => {
-              setBowlMenuOpen(true);
-              computeBowlMenuAnchor();
+              if (!bowlMenuOpenRef.current) {
+                setBowlMenuOpen(true);
+                computeBowlMenuAnchor();
+              }
             });
           }
         } else if (pending.kind === "walk") {
@@ -2055,6 +2187,8 @@ export function IsometricRoomStage({
         intoBed,
         intoPond,
         hasSuitcase: showSuitcaseRef.current,
+        hasAdoptionBasket: showAdoptionBasketRef.current,
+        hasFeastTray: showFeastTrayRef.current,
         extraObstaclesByRoom: obstaclesByRoomRef.current,
       });
 
@@ -2228,6 +2362,21 @@ export function IsometricRoomStage({
             transferPlansRef.current.delete(pet.id);
             walkCommandedRef.current.delete(pet.id);
             spawnArrivalPuff(res.activeWing, res.motion.pos.x, res.motion.pos.y - 1.5);
+            const pendingArr =
+              pendingArrivalRef.current?.petId === pet.id &&
+              pendingArrivalRef.current?.room === res.activeRoom
+                ? pendingArrivalRef.current.intent
+                : null;
+            if (pendingArr) pendingArrivalRef.current = null;
+            if (
+              pendingArr?.kind === "bowl" &&
+              pendingArr.openMenu &&
+              res.motion.targetPoi === "bowl" &&
+              !bowlMenuOpenRef.current
+            ) {
+              setBowlMenuOpen(true);
+              computeBowlMenuAnchor();
+            }
             if (res.motion.activity === "eating") {
               startEatingChoreography(pet.id, res.activeWing, Boolean(treatEatTargetRef.current.get(pet.id)));
             } else if (res.motion.activity === "napping") {
@@ -2268,6 +2417,8 @@ export function IsometricRoomStage({
             petMood: roomRef.current.petMood,
             lastPoi: lastPoiRef.current.get(pet.id) ?? null,
             hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+            hasAdoptionBasket: curRoom === "living" && showAdoptionBasketRef.current,
+            hasFeastTray: curRoom === "courtyard" && showFeastTrayRef.current,
             inBed: cur.inBed,
             inPond: cur.inPond,
             extraObstacles: obstaclesByRoomRef.current[curRoom],
@@ -2282,6 +2433,8 @@ export function IsometricRoomStage({
             intoBed: choice.intoBed,
             intoPond: choice.intoPond,
             hasSuitcase: curRoom === "living" && showSuitcaseRef.current,
+            hasAdoptionBasket: curRoom === "living" && showAdoptionBasketRef.current,
+            hasFeastTray: curRoom === "courtyard" && showFeastTrayRef.current,
             extraObstacles: obstaclesByRoomRef.current[curRoom],
           });
           walkCommandedRef.current.set(pet.id, false);
@@ -2402,6 +2555,8 @@ export function IsometricRoomStage({
               obstacles: getActiveObstacles({
                 room: floorId,
                 hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+                hasAdoptionBasket: floorId === "living" && showAdoptionBasketRef.current,
+                hasFeastTray: floorId === "courtyard" && showFeastTrayRef.current,
                 includeBed: false,
                 extraObstacles: obstaclesByRoomRef.current[floorId],
               }),
@@ -2454,6 +2609,8 @@ export function IsometricRoomStage({
                   onArrive: scene.kind === "nap_beside" ? "napping" : "idle",
                   arriveFacing: meet.x >= targetPos.x ? "left" : "right",
                   hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+                  hasAdoptionBasket: floorId === "living" && showAdoptionBasketRef.current,
+                  hasFeastTray: floorId === "courtyard" && showFeastTrayRef.current,
                   extraObstacles: obstaclesByRoomRef.current[floorId],
                 }),
               );
@@ -2507,6 +2664,7 @@ export function IsometricRoomStage({
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [
+    computeBowlMenuAnchor,
     pushParticles,
     sayLocal,
     schedulePetRoam,
@@ -2551,6 +2709,13 @@ export function IsometricRoomStage({
     const sid = starterPet.id;
     const curRoom = petRoomsRef.current.get(sid) ?? starterPet.room;
     if (curRoom !== "living") {
+      if (
+        serverPetRoomsRef.current.get(sid) === "living" ||
+        transferPlansRef.current.get(sid)?.toRoom === "living"
+      ) {
+        redirectPetToLivingBowl(sid, { munch: true });
+        return;
+      }
       requestMovePet(sid, "living", { kind: "bowl", munch: true });
       return;
     }
@@ -2560,7 +2725,7 @@ export function IsometricRoomStage({
       { room: "living", speed: RUN_SPEED, onArrive: "eating", arriveFacing: "left", targetPoi: "bowl" },
       true,
     );
-  }, [commandPetWalk, feedReactKey, requestMovePet, starterPet.id, starterPet.room]);
+  }, [commandPetWalk, feedReactKey, redirectPetToLivingBowl, requestMovePet, starterPet.id, starterPet.room]);
 
   // Bowl menu outside-click, Escape, and scroll dismissal
   useEffect(() => {
@@ -2685,7 +2850,18 @@ export function IsometricRoomStage({
     if (latestPartnerNote) return `${latestPartnerNote.partnerName}: “${latestPartnerNote.note}”`;
     if (petMood === "hibernating") return "Zzz... a check-in would wake me up.";
     if (petMood === "sleepy") return "*yawn* I missed you two...";
-    if (petMood === "waiting") return bowl.youFed ? "Half a bowl! Waiting for the other half." : "Hold bowl to pour, or tap! 🥣";
+    if (petMood === "waiting") {
+      if (!mineFed && otherFed) {
+        return `${otherFirstName} poured their half! Hold bowl to fill yours! 🥣`;
+      }
+      if (mineFed && !otherFed) {
+        return `Half a bowl! Waiting for ${otherFirstName}'s half.`;
+      }
+      if (yesterdayBowlFilled) {
+        return "Yesterday's bowl was filled! 🌟 Hold bowl to pour today's 🥣";
+      }
+      return "My bowl is empty! Hold bowl to pour, or tap! 🥣";
+    }
     return countdown.dialogue;
   })();
 
@@ -2728,13 +2904,12 @@ export function IsometricRoomStage({
       const obstacles = getActiveObstacles({
         room: floorId,
         hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+        hasAdoptionBasket: floorId === "living" && showAdoptionBasketRef.current,
+        hasFeastTray: floorId === "courtyard" && showFeastTrayRef.current,
         includeBed: false,
         extraObstacles: obstaclesByRoomRef.current[floorId],
       });
       const landing = clampToRoomFloor(raw, floorId, obstacles);
-      const id = Date.now() + Math.random();
-      setTossedTreat({ id, wing, x: landing.x, y: landing.y });
-      playChirp();
 
       // Choose nearest hatched pet on that floor (or selected pet if none on that floor)
       const candidates = allPetsRef.current.filter(
@@ -2765,6 +2940,21 @@ export function IsometricRoomStage({
       }
 
       const treatObj = treatId ? pantryTreats.find((t) => t.id === treatId) : null;
+      const tossedId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setTossedTreats((prev) => [
+        ...prev.filter((t) => t.petId !== eater.id && (!treatId || t.treatId !== treatId)),
+        {
+          id: tossedId,
+          petId: eater.id,
+          wing,
+          room: floorId,
+          pos: landing,
+          treatType: treatObj?.treatType ?? null,
+          treatId,
+        },
+      ]);
+      playChirp();
+
       sayLocal(
         treatObj
           ? `Tossed ${TREAT_META[treatObj.treatType].label} to ${petLabel(eater)}! 🧺`
@@ -2813,6 +3003,8 @@ export function IsometricRoomStage({
               arriveFacing: intent.arriveFacing,
               targetPoi: null,
               hasSuitcase: showSuitcaseRef.current,
+              hasAdoptionBasket: showAdoptionBasketRef.current,
+              hasFeastTray: showFeastTrayRef.current,
               extraObstaclesByRoom: obstaclesByRoomRef.current,
             },
           );
@@ -3258,6 +3450,8 @@ export function IsometricRoomStage({
     const obstacles = getActiveObstacles({
       room: floorId,
       hasSuitcase: floorId === "living" && showSuitcaseRef.current,
+      hasAdoptionBasket: floorId === "living" && showAdoptionBasketRef.current,
+      hasFeastTray: floorId === "courtyard" && showFeastTrayRef.current,
       includeBed: false,
       extraObstacles: obstaclesByRoomRef.current[floorId],
     });
@@ -3265,6 +3459,9 @@ export function IsometricRoomStage({
     pushParticles(setRipples, [{ id: Date.now() + Math.random(), wing, x: clamped.x, y: clamped.y }], 4, 750);
 
     const curPetRoom = petRoomsRef.current.get(selectedPet.id) ?? selectedPet.room;
+    if (pendingArrivalRef.current?.petId === selectedPet.id) {
+      pendingArrivalRef.current = null;
+    }
     if (floorId !== curPetRoom) {
       if (serverPetRoomsRef.current.get(selectedPet.id) === floorId) {
         stopEating(selectedPet.id);
@@ -3297,6 +3494,8 @@ export function IsometricRoomStage({
             onArrive: "idle",
             targetPoi: null,
             hasSuitcase: showSuitcaseRef.current,
+            hasAdoptionBasket: showAdoptionBasketRef.current,
+            hasFeastTray: showFeastTrayRef.current,
             extraObstaclesByRoom: obstaclesByRoomRef.current,
           },
         );
@@ -3350,6 +3549,13 @@ export function IsometricRoomStage({
     const curRoom = petRoomsRef.current.get(starterPet.id) ?? starterPet.room;
     if (curRoom !== "living") {
       selectPet(starterPet.id);
+      if (
+        serverPetRoomsRef.current.get(starterPet.id) === "living" ||
+        transferPlansRef.current.get(starterPet.id)?.toRoom === "living"
+      ) {
+        redirectPetToLivingBowl(starterPet.id, { munch: false, openMenu: true });
+        return;
+      }
       requestMovePet(starterPet.id, "living", { kind: "bowl", openMenu: true });
       return;
     }
@@ -3378,7 +3584,7 @@ export function IsometricRoomStage({
     bowlDragRef.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, dragging: false };
     holdPourFiredRef.current = false;
 
-    if (!isStarterEgg && !hatching && !mineFed) {
+    if (!isStarterEgg && !hatching && !mineFed && !quickPourPendingRef.current) {
       const started = performance.now();
       holdPourStartRef.current = started;
       const tickRing = () => {
@@ -3392,12 +3598,31 @@ export function IsometricRoomStage({
         cancelHoldPour();
         holdPourFiredRef.current = true;
         setBowlMenuOpen(false);
-        bumpJiggle("bowl");
-        playPourKibble();
-        spawnCrumbs("cottage");
         if (onQuickPour) {
-          onQuickPour();
+          if (quickPourPendingRef.current) return;
+          quickPourPendingRef.current = true;
+          let firedFx = false;
+          const playFxOnce = () => {
+            if (firedFx) return;
+            firedFx = true;
+            bumpJiggle("bowl");
+            playPourKibble();
+            spawnCrumbs("cottage");
+          };
+          Promise.resolve(onQuickPour())
+            .then((result) => {
+              if (result !== false) playFxOnce();
+            })
+            .catch(() => {
+              // Errors are surfaced by parent toast; skip pour FX on failure.
+            })
+            .finally(() => {
+              quickPourPendingRef.current = false;
+            });
         } else {
+          bumpJiggle("bowl");
+          playPourKibble();
+          spawnCrumbs("cottage");
           onAction("checkin");
         }
       }, HOLD_POUR_MS);
@@ -3409,6 +3634,7 @@ export function IsometricRoomStage({
     if (!d || d.id !== e.pointerId || isStarterEgg || hatching) return;
     const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
     if (dist > 14) cancelHoldPour();
+    if (roomRef.current.bowl.state === "empty") return;
     if (!d.dragging && dist > 16) {
       d.dragging = true;
       setBowlMenuOpen(false);
@@ -3797,7 +4023,6 @@ export function IsometricRoomStage({
   const rightWeather = house?.weather?.partner ?? null;
 
   const calHeader = safeCalendarHeader(countdown.phase, countdown.daysLeft, countdown.tripDay);
-  const showAdoptionBasket = availableAdoptionCount > 0 || Boolean(house?.pendingAdoption);
   const pendingAdoptionCanReveal = Boolean(house?.pendingAdoption?.canReveal);
 
   // Selected pet plate metrics (starter shows EXP bar; companions show bowls to grown!)
@@ -3857,7 +4082,8 @@ export function IsometricRoomStage({
         const m = motionsRef.current.get(pet.id) ?? createInitialDuckState(roomHomePoint(pet.room));
         const vr = ui?.visualRoom ?? pet.room;
         const isEgg = pet.isStarter && (isStarterEgg || hatching);
-        const isNapping = vr === "living" && ui?.activity === "napping" && Boolean(ui?.inBed);
+        const isNapping = ui?.activity === "napping";
+        const isInBed = vr === "living" && isNapping && Boolean(ui?.inBed);
         const isSwimming = vr === "garden" && ui?.activity === "swimming" && Boolean(ui?.inPond);
         const isWalking = ui?.activity === "walking";
         const isEating = ui?.activity === "eating";
@@ -3909,7 +4135,7 @@ export function IsometricRoomStage({
             facing={ui?.facing ?? m.facing}
             x={anchor.x}
             bottom={anchor.bottom}
-            zIndex={isNapping ? depthZ(77.6) : isSwimming ? depthZ(35.8) : depthZ(m.pos.y)}
+            zIndex={isInBed ? depthZ(77.6) : isSwimming ? depthZ(35.8) : depthZ(m.pos.y)}
             name={petLabel(pet)}
             hatching={pet.isStarter && hatching}
             sleepy={sleepy}
@@ -3919,7 +4145,7 @@ export function IsometricRoomStage({
             isWalking={isWalking}
             isZooming={isZooming}
             isClimbing={isClimbing}
-            isNapping={isNapping}
+            isNapping={isInBed}
             isSwimming={isSwimming}
             hopKey={hopKey}
             motionClassName={motionClass}
@@ -4233,14 +4459,17 @@ export function IsometricRoomStage({
           style={{ left: `${dragTreat.pos.x}%`, top: `${dragTreat.pos.y}%`, zIndex: 995 }}
         />
       ) : null}
-      {tossedTreat && tossedTreat.wing === wing ? (
-        <span
-          key={tossedTreat.id}
-          aria-hidden="true"
-          className="pointer-events-none absolute aspect-square w-[2.2%] rounded-[3px] border-[1.5px] border-ink bg-yolk shadow-[0_1px_0_rgba(74,63,53,.35)] animate-[mw-treat-bounce_.4s_ease-out_forwards]"
-          style={{ left: `${tossedTreat.x}%`, top: `${tossedTreat.y}%`, zIndex: Math.max(10, depthZ(tossedTreat.y) - 2) }}
-        />
-      ) : null}
+      {tossedTreats
+        .filter((t) => t.wing === wing)
+        .map((t) => (
+          <span
+            key={t.id}
+            aria-hidden="true"
+            data-tossed-treat={t.petId}
+            className="pointer-events-none absolute aspect-square w-[2.2%] rounded-[3px] border-[1.5px] border-ink bg-yolk shadow-[0_1px_0_rgba(74,63,53,.35)] animate-[mw-treat-bounce_.4s_ease-out_forwards]"
+            style={{ left: `${t.pos.x}%`, top: `${t.pos.y}%`, zIndex: Math.max(10, depthZ(t.pos.y) - 2) }}
+          />
+        ))}
     </>
   );
 
@@ -4861,7 +5090,7 @@ export function IsometricRoomStage({
         {/* 1F Split Food Bowl + Hold-to-Pour Ring */}
         <div className="pointer-events-none absolute aspect-square" style={{ ...anchorStyle(BOWL_ANCHOR), zIndex: depthZ(BOWL_ANCHOR.bottom) }}>
           <span key={`bowl-${jiggleKeys.bowl ?? 0}`} className={`pointer-events-none block h-full w-full ${jiggleKeys.bowl ? "animate-[mw-jiggle_.4s_ease-out]" : ""}`}>
-            <PixelImg src={`/assets/props/bowl-${bowl.state}.png`} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
+            <PixelImg src={bowlAssetPath(mineFed, otherFed)} alt="" draggable={false} className="mw-no-callout pixelated h-full w-full select-none" />
           </span>
           {holdPourPct > 0 ? (
             <svg viewBox="0 0 44 44" className="pointer-events-none absolute -inset-[18%] z-[999] h-[136%] w-[136%] -rotate-90" aria-hidden="true">
@@ -5125,8 +5354,22 @@ export function IsometricRoomStage({
                 ✕
               </button>
             </div>
-            <p className="truncate rounded-[7px] border border-ink/25 bg-[#F4F7EF] px-2 py-1 text-[9.5px] font-bold text-[#6B5D4F]">
-              You: {mineFed ? "Fed 🌾" : "Hungry ○"} · {otherFirstName}: {otherFed ? "Fed 🌾" : "Waiting ○"}
+            {yesterdayBowlFilled ? (
+              <p
+                data-yesterday-filled-pill="true"
+                className="rounded-full border border-ink/40 bg-butter/80 px-2 py-0.5 text-center text-[9.5px] font-extrabold leading-snug text-ink"
+              >
+                Yesterday&apos;s bowl was filled! 🌟 Fresh bowl today
+              </p>
+            ) : null}
+            <p className="rounded-[7px] border border-ink/25 bg-[#F4F7EF] px-2 py-1 text-[9.5px] font-bold leading-snug text-[#6B5D4F]">
+              {(() => {
+                const resetIn = formatTimeUntilCycleReset(now, currentPartner.timezone);
+                if (!mineFed && !otherFed) return `Both sides empty · resets 4 AM (${resetIn})`;
+                if (!mineFed && otherFed) return `Your side is empty · ${otherFirstName} fed 🌾`;
+                if (mineFed && !otherFed) return `Your side filled 🌾 · waiting for ${otherFirstName}`;
+                return `Full for today! 🌟 · empties 4 AM (${resetIn})`;
+              })()}
             </p>
             <button type="button" onClick={() => { setBowlMenuOpen(false); playTap(); onAction("checkin"); }} className="flex min-h-[30px] items-center gap-1.5 rounded-[8px] border-[1.5px] border-ink bg-butter px-2.5 py-1 text-[11px] font-extrabold text-ink">
               <span aria-hidden="true">☀️</span> Check-in

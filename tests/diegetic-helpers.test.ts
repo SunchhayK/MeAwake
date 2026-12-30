@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { QuestDTO } from "@/lib/api-types";
 import {
+  bowlAssetPath,
   calendarHeaderLabel,
   computeQuestCounts,
   computeSpeechBubblePlacement,
   formatClock,
+  formatTimeUntilCycleReset,
   isDaylightTime,
   isDuckNearBowl,
+  msUntilNextCycleReset,
   nextEvolutionTarget,
   questActionMeta,
   rectOverlapArea,
@@ -35,6 +38,50 @@ describe("diegetic-helpers", () => {
     expect(formatClock(sample, "America/Montreal")).toBe("00:58");
     expect(formatClock(sample, "Asia/Phnom_Penh")).toBe("12:58");
     expect(formatClock(sample, "Invalid/Zone")).toMatch(/^\d{2}:\d{2}$/);
+  });
+
+  it("maps viewer/partner feeding state to matching split bowl sprites", () => {
+    expect(bowlAssetPath(false, false)).toBe("/assets/props/bowl-empty.png");
+    expect(bowlAssetPath(true, false)).toBe("/assets/props/bowl-half.png");
+    expect(bowlAssetPath(false, true)).toBe("/assets/props/bowl-half-right.png");
+    expect(bowlAssetPath(true, true)).toBe("/assets/props/bowl-full.png");
+  });
+
+  it("computes ms and human labels until the next 4:00 AM rollover across timezones", () => {
+    // 2026-12-29 02:30 EST in Montreal -> 1h 30m until 04:00 EST
+    const montrealBefore = new Date("2026-12-29T07:30:00.000Z");
+    expect(msUntilNextCycleReset(montrealBefore, "America/Montreal")).toBe(90 * 60_000);
+    expect(formatTimeUntilCycleReset(montrealBefore, "America/Montreal")).toBe("in 1h 30m");
+
+    // 2026-12-29 05:00 EST in Montreal -> 23h until next day's 04:00 EST
+    const montrealAfter = new Date("2026-12-29T10:00:00.000Z");
+    expect(msUntilNextCycleReset(montrealAfter, "America/Montreal")).toBe(23 * 60 * 60_000);
+    expect(formatTimeUntilCycleReset(montrealAfter, "America/Montreal")).toBe("in 23h");
+
+    // 2026-12-29 19:40 EST in Montreal -> 8h 20m until 04:00 EST
+    const montrealEvening = new Date("2026-12-30T00:40:00.000Z");
+    expect(formatTimeUntilCycleReset(montrealEvening, "America/Montreal")).toBe("in 8h 20m");
+
+    // 2026-12-30 03:15 ICT (UTC+7) in Phnom Penh -> 45m until 04:00 ICT
+    const phnomPenhBefore = new Date("2026-12-29T20:15:00.000Z");
+    expect(msUntilNextCycleReset(phnomPenhBefore, "Asia/Phnom_Penh")).toBe(45 * 60_000);
+    expect(formatTimeUntilCycleReset(phnomPenhBefore, "Asia/Phnom_Penh")).toBe("in 45m");
+
+    // 2026-12-30 04:00 ICT exact boundary -> rolls to next day (24h)
+    const phnomPenhExact = new Date("2026-12-29T21:00:00.000Z");
+    expect(msUntilNextCycleReset(phnomPenhExact, "Asia/Phnom_Penh")).toBe(24 * 60 * 60_000);
+    expect(formatTimeUntilCycleReset(phnomPenhExact, "Asia/Phnom_Penh")).toBe("in 24h");
+
+    // Invalid timezone still resolves safely within (0, 24h]
+    const fallbackMs = msUntilNextCycleReset(montrealBefore, "Invalid/Zone");
+    expect(fallbackMs).toBeGreaterThan(0);
+    expect(fallbackMs).toBeLessThanOrEqual(24 * 60 * 60_000);
+    expect(formatTimeUntilCycleReset(montrealBefore, "Invalid/Zone")).toMatch(/^in \d+[hm]/);
+
+    // DST spring-forward in Montreal (2026-03-08 01:00 EST -> 04:00 EDT is 2h wall elapsed)
+    const dstBefore = new Date("2026-03-08T06:00:00.000Z");
+    expect(msUntilNextCycleReset(dstBefore, "America/Montreal")).toBe(2 * 60 * 60_000);
+    expect(formatTimeUntilCycleReset(dstBefore, "America/Montreal")).toBe("in 2h");
   });
 
   it("classifies daylight strictly for 06:00..18:59", () => {
@@ -125,10 +172,12 @@ describe("diegetic-helpers", () => {
     expect(calendarHeaderLabel("counting_down", 178)).toBe("178d");
   });
 
-  it("hides bowl care pips when duck approaches or eats at the 1F bowl", () => {
+  it("hides bowl care pips only when duck stands closely at or eats from the 1F bowl", () => {
     expect(isDuckNearBowl("living", "idle", { x: 41.2, y: 86.2 })).toBe(true);
-    expect(isDuckNearBowl("living", "walking", { x: 45.0, y: 84.5 })).toBe(true);
+    expect(isDuckNearBowl("living", "walking", { x: 43.1, y: 83.0 })).toBe(true);
     expect(isDuckNearBowl("living", "eating", { x: 60.0, y: 85.0 })).toBe(true);
+    expect(isDuckNearBowl("living", "walking", { x: 45.0, y: 84.5 })).toBe(false);
+    expect(isDuckNearBowl("living", "idle", { x: 47.0, y: 82.0 })).toBe(false);
     expect(isDuckNearBowl("living", "idle", { x: 49.74, y: 84.23 })).toBe(false);
     expect(isDuckNearBowl("living", "napping", { x: 50.0, y: 79.6 })).toBe(false);
     expect(isDuckNearBowl("loft", "idle", { x: 40.0, y: 86.0 })).toBe(false);

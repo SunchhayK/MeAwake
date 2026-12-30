@@ -810,4 +810,34 @@ describe("tight decor/bowl hitboxes & tucked-in bed anchor", () => {
       size: 25.5,
     });
   });
+
+  it("includes adoption basket and feast tray obstacles only when active in their rooms", () => {
+    const livingWithout = getActiveObstacles({ room: "living" });
+    expect(livingWithout.some((o) => o.id === "adoptionBasket")).toBe(false);
+
+    const livingWith = getActiveObstacles({ room: "living", hasAdoptionBasket: true });
+    expect(livingWith).toContainEqual(OBSTACLES.adoptionBasket);
+
+    // Deduplicates if also provided via extraObstacles.
+    const livingDeduped = getActiveObstacles({
+      room: "living",
+      hasAdoptionBasket: true,
+      extraObstacles: [OBSTACLES.adoptionBasket],
+    });
+    expect(livingDeduped.filter((o) => o.id === "adoptionBasket")).toHaveLength(1);
+
+    const courtyardWithout = getActiveObstacles({ room: "courtyard" });
+    expect(courtyardWithout.some((o) => o.id === "feastTray")).toBe(false);
+
+    const courtyardWith = getActiveObstacles({ room: "courtyard", hasFeastTray: true });
+    expect(courtyardWith).toContainEqual(OBSTACLES.feastTray);
+
+    // Neither obstacle leaks into other rooms.
+    const kitchenWithBoth = getActiveObstacles({
+      room: "kitchen",
+      hasAdoptionBasket: true,
+      hasFeastTray: true,
+    });
+    expect(kitchenWithBoth).toEqual([]);
+  });
 });
