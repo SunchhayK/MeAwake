@@ -297,6 +297,10 @@ export interface RoomStateResponse {
     youFed: boolean;
     partnerFed: boolean;
     state: "empty" | "half" | "full";
+    /** Viewer's current 4:00 AM local cycle date (YYYY-MM-DD). */
+    activeCycle?: string;
+    /** Most recent cycle date (YYYY-MM-DD) where both partners completed the bowl, or null. */
+    lastCompletedCycle?: string | null;
   };
   petMood: PetMood;
   countdown: ChapterState;
