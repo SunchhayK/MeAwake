@@ -75,10 +75,10 @@ export function PetPortrait({
             <PixelImg
               key={w.id}
               data-pet-portrait-wearable={w.kind}
-              src={w.assetPath}
+              src={w.renderSrc}
               alt=""
               draggable={false}
-              className="pixelated pointer-events-none absolute aspect-square select-none"
+              className={`pixelated pointer-events-none absolute select-none ${w.fitted ? "" : "aspect-square"}`}
               style={w.style}
             />
           ))

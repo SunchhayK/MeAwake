@@ -718,6 +718,44 @@ export function petHitboxPct(species: PetSpecies, stage: string, pose: PetSprite
   return COMPANION_HITBOX[species][companionSpriteKey(stage, pose)];
 }
 
+/** Top transparent headroom (px) added above 256x256 sprites in pre-fitted wearable overlays. */
+export const FITTED_WEARABLE_PAD_TOP = 48;
+export const FITTED_WEARABLE_HEIGHT = 256 + FITTED_WEARABLE_PAD_TOP; // 304
+
+/**
+ * Overlay positioning for 256x304 pre-fitted wearable sprites inside a 256x256
+ * pet box (`48 / 256 = 18.75%` top headroom so tall hats never clip).
+ */
+export const FITTED_WEARABLE_STYLE: CSSProperties = {
+  left: "0%",
+  top: "-18.75%",
+  width: "100%",
+  height: "118.75%",
+};
+
+/**
+ * Resolves the pre-fitted 256x304 wearable overlay PNG tailored to a specific
+ * species, stage, and pose so wearables wrap naturally around the pet's 3/4
+ * silhouette, ears, and eyes.
+ */
+export function fittedWearablePath(
+  species: PetSpecies,
+  stage: string,
+  pose: PetSpritePose,
+  kind: HatKind,
+): string | null {
+  if (species === "duck" && stage === "egg") return null;
+  if (HAT_FIT[kind].slot === "neck" && pose === "sleep") return null;
+  if (species === "duck") {
+    const duckStage: Exclude<PetStage, "egg"> =
+      isDuckStage(stage) && stage !== "egg" ? stage : "duckling";
+    const duckPose: DuckPose = pose === "happy" ? "happy" : "idle";
+    return `/assets/wearables/duck/${duckStage}-${duckPose}/${kind}.png`;
+  }
+  const key = companionSpriteKey(stage, pose);
+  return `/assets/wearables/${species}/${key}/${kind}.png`;
+}
+
 /** Absolute-position styles (% of the 256x256 pet box) for any wearable on any pet. */
 export function petHatStyle(
   species: PetSpecies,

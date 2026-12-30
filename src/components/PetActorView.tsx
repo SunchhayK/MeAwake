@@ -1,15 +1,17 @@
 "use client";
 
-import { memo, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import type { PetSpecies } from "@/lib/pets";
 import type { PetStage } from "@/lib/game/progression";
 import type { Facing } from "./duck-ai";
 import { PixelImg } from "./pixel-ui";
 import {
+  FITTED_WEARABLE_STYLE,
   HAT_FIT,
   anchorStyle,
   companionBabySleepEyelids,
   duckSleepEyelids,
+  fittedWearablePath,
   hatKindFromAsset,
   petAnchorAt,
   petHatStyle,
@@ -78,10 +80,20 @@ export interface ResolveWearablesOptions {
   isSwimming?: boolean;
 }
 
+export interface RenderableWearable {
+  id: string;
+  assetPath: string;
+  renderSrc: string;
+  fitted: boolean;
+  kind: HatKind;
+  style: CSSProperties;
+}
+
 /**
  * Resolves and orders equipped wearables for any pet actor:
- * neckwear (`scarf`, `bow`) always renders UNDER headwear, and neckwear hides
- * cleanly while sleeping, napping, or swimming so curled/immersed sprites never clip.
+ * neckwear (`scarf`, `bow`) always renders UNDER headwear, uses per-species/pose
+ * 256x304 pre-fitted overlays when available, and hides neckwear cleanly while
+ * sleeping, napping, or swimming so curled/immersed sprites never clip.
  */
 export function resolveRenderableWearables(
   species: PetSpecies,
@@ -90,7 +102,7 @@ export function resolveRenderableWearables(
   equippedHats: readonly PetWearableInput[] = [],
   hatching = false,
   options: ResolveWearablesOptions = {},
-): Array<{ id: string; assetPath: string; kind: HatKind; style: NonNullable<ReturnType<typeof petHatStyle>> }> {
+): RenderableWearable[] {
   if (hatching || (species === "duck" && stage === "egg")) return [];
   const hideNeckwear = pose === "sleep" || Boolean(options.isNapping) || Boolean(options.isSwimming);
   const parsed = equippedHats
@@ -104,11 +116,20 @@ export function resolveRenderableWearables(
 
   return sortWearablesForRender(parsed)
     .map((entry) => {
+      const fittedSrc = fittedWearablePath(species, stage, pose, entry.kind);
+      if (fittedSrc) {
+        return {
+          ...entry,
+          renderSrc: fittedSrc,
+          fitted: true,
+          style: FITTED_WEARABLE_STYLE,
+        };
+      }
       const style = petHatStyle(species, stage, pose, entry.kind);
       if (!style) return null;
-      return { ...entry, style };
+      return { ...entry, renderSrc: entry.assetPath, fitted: false, style };
     })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    .filter((entry): entry is RenderableWearable => entry !== null);
 }
 
 function SleepEyelids({ spec }: { spec: SleepEyelidSpec }) {
@@ -284,11 +305,11 @@ export const PetActorView = memo(function PetActorView({
             <PixelImg
               key={w.id}
               data-pet-wearable={w.kind}
-              src={w.assetPath}
+              src={w.renderSrc}
               alt=""
               draggable={false}
               onContextMenu={(e) => e.preventDefault()}
-              className="mw-no-callout pixelated absolute aspect-square select-none"
+              className={`mw-no-callout pixelated absolute select-none ${w.fitted ? "" : "aspect-square"}`}
               style={{ ...w.style, WebkitTouchCallout: "none" }}
             />
           ))}

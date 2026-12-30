@@ -3,8 +3,8 @@
  * - Never caches /api/* or HTML navigations.
  * - Handles partner Web Push notifications and click-to-focus.
  */
-const SW_VERSION = "meawake-sw-v2";
-const ASSET_CACHE = "meawake-assets-v2";
+const SW_VERSION = "meawake-sw-v3";
+const ASSET_CACHE = "meawake-assets-v3";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

@@ -14,6 +14,9 @@ import {
   COTTAGE_IMAGE,
   COTTAGE_WH_RATIO,
   DECOR_SLOT_ANCHORS,
+  FITTED_WEARABLE_HEIGHT,
+  FITTED_WEARABLE_PAD_TOP,
+  FITTED_WEARABLE_STYLE,
   FLOOR_BANDS,
   HAT_FIT,
   HAT_KINDS,
@@ -28,6 +31,7 @@ import {
   duckAnchorAt,
   duckHitboxPct,
   duckSprite,
+  fittedWearablePath,
   hatKindFromAsset,
   hatStyle,
   headCenterPct,
@@ -614,6 +618,110 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
           expect(eye.cy + eye.ry).toBeLessThan(256);
         }
       }
+    }
+  });
+
+  it("serves 256x304 pre-fitted PNG+WebP overlays for every pet pose and protects face/eye regions", () => {
+    expect(FITTED_WEARABLE_PAD_TOP).toBe(48);
+    expect(FITTED_WEARABLE_HEIGHT).toBe(304);
+    expect(FITTED_WEARABLE_STYLE).toEqual({
+      left: "0%",
+      top: "-18.75%",
+      width: "100%",
+      height: "118.75%",
+    });
+
+    const checkedPaths = new Set<string>();
+    for (const species of PET_SPECIES) {
+      for (const stage of SPECIES_CATALOG[species].stages) {
+        for (const pose of ALL_POSES) {
+          for (const kind of HAT_KINDS) {
+            const path = fittedWearablePath(species, stage, pose, kind);
+            const isEgg = species === "duck" && stage === "egg";
+            const isSleepingNeck = pose === "sleep" && HAT_FIT[kind].slot === "neck";
+            if (isEgg || isSleepingNeck) {
+              expect(path, `${species}/${stage}/${pose}/${kind}`).toBeNull();
+              continue;
+            }
+            expect(path, `${species}/${stage}/${pose}/${kind}`).toMatch(
+              /^\/assets\/wearables\/[a-z]+\/[a-z-]+\/[a-z_]+\.png$/,
+            );
+            if (!checkedPaths.has(path!)) {
+              checkedPaths.add(path!);
+              expect(assetExists(path!), `missing fitted png ${path}`).toBe(true);
+              const webpPath = `${path!.slice(0, -4)}.webp`;
+              expect(assetExists(webpPath), `missing fitted webp ${webpPath}`).toBe(true);
+              expect(statSync(resolve(PUBLIC_DIR, `.${webpPath}`)).size).toBeGreaterThan(0);
+
+              const decoded = decodePng(path!);
+              expect(decoded.width, `${path} width`).toBe(256);
+              expect(decoded.height, `${path} height`).toBe(FITTED_WEARABLE_HEIGHT);
+              const box = opaqueBbox(decoded);
+              expect(box.x1, `${path} non-empty`).toBeGreaterThan(box.x0);
+              expect(box.y1, `${path} non-empty`).toBeGreaterThan(box.y0);
+            }
+          }
+        }
+      }
+    }
+    // 8 duck poses * 8 wearables + 4 companions * (5 awake poses * 8 + 1 sleep pose * 6 headwear) = 248 active overlays
+    expect(checkedPaths.size).toBe(248);
+
+    // Resolve uses fitted overlays with exact -18.75% top headroom and hides neckwear on sleep/nap/swim.
+    const duckResolved = resolveRenderableWearables("duck", "young", "idle", [
+      { id: "h1", assetPath: HAT_ASSETS.beanie },
+      { id: "n1", assetPath: HAT_ASSETS.scarf },
+    ]);
+    expect(duckResolved.map((w) => ({ kind: w.kind, fitted: w.fitted, renderSrc: w.renderSrc }))).toEqual([
+      { kind: "scarf", fitted: true, renderSrc: "/assets/wearables/duck/young-idle/scarf.png" },
+      { kind: "beanie", fitted: true, renderSrc: "/assets/wearables/duck/young-idle/beanie.png" },
+    ]);
+    expect(duckResolved[0]!.style).toEqual(FITTED_WEARABLE_STYLE);
+    expect(duckResolved[1]!.style).toEqual(FITTED_WEARABLE_STYLE);
+
+    const nappingDuck = resolveRenderableWearables(
+      "duck",
+      "young",
+      "idle",
+      [
+        { id: "h1", assetPath: HAT_ASSETS.chef },
+        { id: "n1", assetPath: HAT_ASSETS.scarf },
+      ],
+      false,
+      { isNapping: true },
+    );
+    expect(nappingDuck.map((w) => w.renderSrc)).toEqual(["/assets/wearables/duck/young-idle/chef.png"]);
+
+    // Verify duck/teen-happy/chef does not leak pixels down onto the duck's face/eyes.
+    const teenHappyChef = decodePng("/assets/wearables/duck/teen-happy/chef.png");
+    const chefBox = opaqueBbox(teenHappyChef);
+    expect(chefBox.y1 - FITTED_WEARABLE_PAD_TOP).toBeLessThanOrEqual(78);
+
+    // Verify fitted neckwear clears sensitive lower face/mouth/tongue features on key poses.
+    const sensitiveMouthChecks: ReadonlyArray<{
+      path: string;
+      rect: readonly [number, number, number, number];
+    }> = [
+      { path: "/assets/wearables/duck/duckling-idle/scarf.png", rect: [68, 108, 128, 134] },
+      { path: "/assets/wearables/duck/young-idle/scarf.png", rect: [64, 80, 124, 114] },
+      { path: "/assets/wearables/duck/teen-idle/scarf.png", rect: [52, 52, 118, 98] },
+      { path: "/assets/wearables/duck/adult-idle/scarf.png", rect: [46, 36, 118, 84] },
+      { path: "/assets/wearables/duck/duckling-happy/bow.png", rect: [86, 120, 148, 152] },
+      { path: "/assets/wearables/corgi/baby-happy/scarf.png", rect: [72, 134, 132, 184] },
+      { path: "/assets/wearables/corgi/baby-happy/bow.png", rect: [72, 134, 132, 184] },
+      { path: "/assets/wearables/bunny/grown-move/bow.png", rect: [54, 116, 124, 158] },
+      { path: "/assets/wearables/frog/grown-move/scarf.png", rect: [54, 112, 138, 162] },
+    ];
+    for (const { path, rect } of sensitiveMouthChecks) {
+      const [fx0, fy0, fx1, fy1] = rect;
+      const decoded = decodePng(path);
+      let hit = 0;
+      for (let y = fy0 + FITTED_WEARABLE_PAD_TOP; y <= fy1 + FITTED_WEARABLE_PAD_TOP; y++) {
+        for (let x = fx0; x <= fx1; x++) {
+          if (alphaAt(decoded, x, y) > 128) hit++;
+        }
+      }
+      expect(hit, `fitted overlay ${path} leaked into face rect [${rect.join(",")}]`).toBe(0);
     }
   });
 
