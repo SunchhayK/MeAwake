@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { PetDTO, RoomStateResponse } from "@/lib/api-types";
 import type { PetStage } from "@/lib/game/progression";
+import { CYCLE_RESET_HOUR } from "@/lib/game/streak";
 import {
   COMPANION_GROWN_FULL_BOWLS,
   SPECIES_CATALOG,
@@ -14,16 +15,11 @@ import type { ActionKind } from "./ActionModals";
 import { apiRequest, errorMessage } from "./api-client";
 import { computeQuestCounts, nextEvolutionTarget } from "./diegetic-helpers";
 import { treatSpritePath } from "./PantryFeastSheet";
+import { duckCoatFilter } from "./PetActorView";
+import { PetPortrait } from "./PetPortrait";
 import { ErrorNote, PixelButton, PixelSpeaker, inputClass } from "./pixel-ui";
 import { playTap } from "./sound-fx";
-import {
-  STAGE_FULL_NAME,
-  hatKindFromAsset,
-  petHatStyle,
-  petSpritePath,
-  sortWearablesForRender,
-  type HatKind,
-} from "./sprite-layout";
+import { STAGE_FULL_NAME, petSpritePath } from "./sprite-layout";
 
 interface Props {
   room: RoomStateResponse;
@@ -70,6 +66,18 @@ function stageBadgeText(pet: PetDTO): string {
 
 function partnerNameBySlug(room: RoomStateResponse, slug: "you" | "partner"): string {
   return slug === "you" ? room.partners.you.name : room.partners.partner.name;
+}
+
+function formatNextResetLabel(timezone: string): string {
+  const hour12 = CYCLE_RESET_HOUR % 12 || 12;
+  const period = CYCLE_RESET_HOUR < 12 ? "AM" : "PM";
+  try {
+    // Validate timezone string cleanly before displaying.
+    Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(new Date(0));
+    return `Resets daily at ${hour12}:00 ${period}`;
+  } catch {
+    return `Resets daily at ${hour12}:00 ${period}`;
+  }
 }
 
 export function PetStatusSheet({
@@ -146,8 +154,16 @@ export function PetStatusSheet({
   const viewerIsYou = currentPartner.slug === "you";
   const other = viewerIsYou ? partners.partner : partners.you;
   const otherFirst = other.name.split(/\s+/)[0] || other.name;
+  const bowlMeta = bowl as typeof bowl & {
+    activeCycle?: string;
+    lastCompletedCycle?: string | null;
+  };
   const mineFed = viewerIsYou ? bowl.youFed : bowl.partnerFed;
   const otherFed = viewerIsYou ? bowl.partnerFed : bowl.youFed;
+  const partnerWaitingOnYou = !mineFed && otherFed;
+  const cycleCompleted =
+    Boolean(bowlMeta.activeCycle) && bowlMeta.lastCompletedCycle === bowlMeta.activeCycle;
+  const resetHint = formatNextResetLabel(currentPartner.timezone);
   const counts = computeQuestCounts(quests);
 
   // Duck EXP vs companion full-bowl growth
@@ -161,17 +177,14 @@ export function PetStatusSheet({
   const companionBowls = selectedPet.fullBowlsWithPet;
   const companionPct = Math.min(100, (companionBowls / COMPANION_GROWN_FULL_BOWLS) * 100);
 
-  // Resolve equipped wearables specifically for this pet, neckwear under headwear
+  // Resolve equipped wearables specifically for this pet
   const wearKeys = [selectedPet.equippedNeckKey, selectedPet.equippedHeadKey].filter(
     (k): k is string => Boolean(k),
   );
-  const wearables = sortWearablesForRender(
-    wearKeys
-      .map((itemKey) => room.roomItems.find((i) => i.itemKey === itemKey && i.unlocked && i.category === "hat"))
-      .filter((i): i is NonNullable<typeof i> => Boolean(i))
-      .map((item) => ({ item, kind: hatKindFromAsset(item.assetPath) }))
-      .filter((entry): entry is { item: typeof entry.item; kind: HatKind } => entry.kind !== null),
-  );
+  const wearables = wearKeys
+    .map((itemKey) => room.roomItems.find((i) => i.itemKey === itemKey && i.unlocked && i.category === "hat"))
+    .filter((i): i is NonNullable<typeof i> => Boolean(i))
+    .map((item) => ({ id: item.id, assetPath: item.assetPath }));
 
   // Adoption certificate line
   const pickedByName = selectedPet.pickedBySlug ? partnerNameBySlug(room, selectedPet.pickedBySlug) : null;
@@ -194,8 +207,6 @@ export function PetStatusSheet({
     house.feastTray && !house.feastTray.completedAt && house.feastTray.placedBySlug !== currentPartner.slug,
   );
   const unfoundGiftsForMe = room.hiddenGifts.filter((g) => g.isForViewer && !g.foundAt).length;
-
-  const spritePose = isEgg ? "idle" : "happy";
 
   return (
     <div className="flex flex-col gap-3 px-3 pt-3 pb-6">
@@ -221,6 +232,7 @@ export function PetStatusSheet({
                 alt={label}
                 draggable={false}
                 className="pixelated h-8 w-8 shrink-0 rounded-[7px] bg-sage-mist"
+                style={{ filter: duckCoatFilter(pet.species, pet.coat) }}
               />
               <div className="min-w-0">
                 <p className="max-w-[70px] truncate text-[10.5px] leading-tight font-extrabold text-ink">
@@ -250,40 +262,14 @@ export function PetStatusSheet({
 
       {/* Hero Pet Preview with generous top padding & ZERO hat clipping */}
       <section className="flex flex-col items-center overflow-visible rounded-[16px] border-2 border-ink bg-cream px-4 pt-8 pb-3.5 text-center shadow-[0_3px_0_var(--color-ink)]">
-        <div className="relative mt-4 mb-1 aspect-square w-28 overflow-visible">
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 rounded-full ${
-              selectedPet.isRadiant && !isEgg
-                ? "bg-[radial-gradient(circle,#FFF3B8_0%,#F7E396_48%,transparent_72%)]"
-                : "bg-[radial-gradient(circle,#EDF5E8_0%,#DCE8D8_58%,transparent_74%)]"
-            }`}
-          />
-          <img
-            src={petSpritePath(selectedPet.species, selectedPet.coat, selectedPet.stage, spritePose)}
-            alt={displayName}
-            draggable={false}
-            className={`pixelated relative h-full w-full ${
-              selectedPet.isRadiant && !isEgg ? "animate-[mw-glow_2.4s_ease-in-out_infinite]" : ""
-            }`}
-          />
-          {!isEgg
-            ? wearables.map(({ item, kind }) => {
-                const style = petHatStyle(selectedPet.species, selectedPet.stage, spritePose, kind);
-                if (!style) return null;
-                return (
-                  <img
-                    key={item.id}
-                    src={item.assetPath}
-                    alt=""
-                    draggable={false}
-                    className="pixelated pointer-events-none absolute aspect-square"
-                    style={style}
-                  />
-                );
-              })
-            : null}
-        </div>
+        <PetPortrait
+          pet={selectedPet}
+          pose="idle"
+          wearables={wearables}
+          alt={displayName}
+          aura={selectedPet.isRadiant ? "radiant" : "soft"}
+          className="mt-4 mb-1 w-28"
+        />
 
         {/* Name + inline rename */}
         {editingName ? (
@@ -458,12 +444,29 @@ export function PetStatusSheet({
       <section className="rounded-[14px] border-2 border-ink bg-[#FFFDF5] p-3 shadow-[0_2px_0_var(--color-ink)]">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[12px] font-extrabold text-ink">Today&apos;s Care</p>
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <p className="text-[12px] font-extrabold text-ink">Today&apos;s Care</p>
+              <p className="text-[10px] font-bold text-ink/50" data-pet-sheet-reset="true">
+                {resetHint}
+              </p>
+            </div>
             <p className="mt-0.5 text-[11.5px] font-bold text-[#6B5D4F]" data-pet-sheet-care="true">
               You: {mineFed ? "Fed 🌾" : "Hungry ○"}
               <span className="mx-1.5 text-ink/30" aria-hidden="true">|</span>
               {otherFirst}: {otherFed ? "Fed 🌾" : "Waiting ○"}
             </p>
+            {partnerWaitingOnYou ? (
+              <p
+                data-pet-sheet-your-turn="true"
+                className="mt-1.5 inline-flex items-center rounded-lg border-[1.5px] border-ink bg-butter px-2 py-0.5 text-[10.5px] font-extrabold text-ink"
+              >
+                {otherFirst} filled their side! Your turn 🥣
+              </p>
+            ) : cycleCompleted ? (
+              <p className="mt-1 text-[10.5px] font-bold text-sage-deep">
+                Bowl filled together today!
+              </p>
+            ) : null}
           </div>
           {!mineFed && !isEgg ? (
             <PixelButton

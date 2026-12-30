@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   CLIENT_AVATAR_ASSET_PATH,
@@ -20,6 +21,7 @@ import {
   SHELF_ANCHORS,
   SOUVENIR_REACTIONS,
   SPECIES_COSMETIC_FIT,
+  companionBabySleepEyelids,
   decorHitboxPct,
   decorItemAnchor,
   decorObstacleFor,
@@ -40,8 +42,113 @@ import {
   type HatKind,
   type PetSpritePose,
 } from "@/components/sprite-layout";
-import { PET_SPECIES, SPECIES_CATALOG } from "@/lib/pets";
+import { PET_SPECIES, SPECIES_CATALOG, type PetSpecies } from "@/lib/pets";
 import { ROOM_IDS, ROOM_SLOTS } from "@/lib/room-slots";
+
+interface DecodedPng {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function decodePng(urlPath: string): DecodedPng {
+  const buf = readFileSync(resolve(PUBLIC_DIR, `.${urlPath}`));
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (!buf.subarray(0, 8).equals(sig)) {
+    throw new Error(`Invalid PNG signature: ${urlPath}`);
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 6;
+  let bitDepth = 8;
+  const idatChunks: Buffer[] = [];
+  while (offset < buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const data = buf.subarray(offset + 8, offset + 8 + length);
+    offset += 12 + length;
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8]!;
+      colorType = data[9]!;
+    } else if (type === "IDAT") {
+      idatChunks.push(data);
+    } else if (type === "IEND") {
+      break;
+    }
+  }
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error(`Unsupported PNG format (${bitDepth}bpp, colorType=${colorType}): ${urlPath}`);
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = inflateSync(Buffer.concat(idatChunks));
+  const unfiltered = new Uint8Array(height * stride);
+
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]!;
+    const rowStart = y * (stride + 1) + 1;
+    const outStart = y * stride;
+    const prevStart = (y - 1) * stride;
+    for (let x = 0; x < stride; x++) {
+      const value = raw[rowStart + x]!;
+      const a = x >= bpp ? unfiltered[outStart + x - bpp]! : 0;
+      const b = y > 0 ? unfiltered[prevStart + x]! : 0;
+      const c = y > 0 && x >= bpp ? unfiltered[prevStart + x - bpp]! : 0;
+      if (filter === 0) unfiltered[outStart + x] = value;
+      else if (filter === 1) unfiltered[outStart + x] = (value + a) & 0xff;
+      else if (filter === 2) unfiltered[outStart + x] = (value + b) & 0xff;
+      else if (filter === 3) unfiltered[outStart + x] = (value + Math.floor((a + b) / 2)) & 0xff;
+      else if (filter === 4) unfiltered[outStart + x] = (value + paethPredictor(a, b, c)) & 0xff;
+      else throw new Error(`Unsupported PNG filter ${filter} in ${urlPath}`);
+    }
+  }
+
+  if (colorType === 6) return { width, height, rgba: unfiltered };
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    rgba[i * 4] = unfiltered[i * 3]!;
+    rgba[i * 4 + 1] = unfiltered[i * 3 + 1]!;
+    rgba[i * 4 + 2] = unfiltered[i * 3 + 2]!;
+    rgba[i * 4 + 3] = 255;
+  }
+  return { width, height, rgba };
+}
+
+function opaqueBbox(png: DecodedPng, alphaThreshold = 128): { x0: number; y0: number; x1: number; y1: number } {
+  let x0 = png.width;
+  let y0 = png.height;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < png.height; y++) {
+    for (let x = 0; x < png.width; x++) {
+      if (png.rgba[(y * png.width + x) * 4 + 3]! > alphaThreshold) {
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (x > x1) x1 = x;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  return { x0, y0, x1, y1 };
+}
+
+function alphaAt(png: DecodedPng, x: number, y: number): number {
+  if (x < 0 || y < 0 || x >= png.width || y >= png.height) return 0;
+  return png.rgba[(y * png.width + x) * 4 + 3]!;
+}
 
 const PUBLIC_DIR = resolve(process.cwd(), "public");
 
@@ -267,7 +374,7 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
     expect(HAT_FIT.flower_crown).toMatchObject({ scale: 1.14, anchor: 0.68, sink: 0.14 });
 
     const duckCrownTop = parsePct(petHatStyle("duck", "teen", "idle", "flower_crown")!.top);
-    const duckCrownExpectedBase = ((34 + 0.22 * 86 - 0.68 * (86 * 1.14 * 1.04)) / 256) * 100;
+    const duckCrownExpectedBase = ((32 + 0.22 * 82 - 0.68 * (82 * 1.14 * 1.04)) / 256) * 100;
     expect(duckCrownTop).toBeCloseTo(duckCrownExpectedBase, 3);
 
     const ordered = sortWearablesForRender([
@@ -347,6 +454,167 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
     expect(defaultPetSpawnPoint("frog", "garden")).toEqual({ x: 63.5, y: 39.2 });
     expect(defaultPetSpawnPoint("corgi", "living")).toEqual({ x: 45.0, y: 86.2 });
     expect(defaultPetSpawnPoint("corgi", "courtyard")).toEqual({ x: 45.0, y: 86.2 });
+  });
+
+  it("hides neckwear while sleeping, napping, or swimming while keeping headwear visible", () => {
+    const equipped = [
+      { id: "h1", assetPath: HAT_ASSETS.beret },
+      { id: "n1", assetPath: HAT_ASSETS.scarf },
+      { id: "n2", assetPath: HAT_ASSETS.bow },
+    ];
+    expect(resolveRenderableWearables("cat", "grown", "idle", equipped).map((w) => w.kind)).toEqual([
+      "scarf",
+      "bow",
+      "beret",
+    ]);
+    expect(resolveRenderableWearables("cat", "grown", "sleep", equipped).map((w) => w.kind)).toEqual([
+      "beret",
+    ]);
+    expect(
+      resolveRenderableWearables("duck", "adult", "idle", equipped, false, { isNapping: true }).map(
+        (w) => w.kind,
+      ),
+    ).toEqual(["beret"]);
+    expect(
+      resolveRenderableWearables("frog", "grown", "idle", equipped, false, { isSwimming: true }).map(
+        (w) => w.kind,
+      ),
+    ).toEqual(["beret"]);
+  });
+
+  it("enforces pixel-level open scarf collar, zero face overlaps, bowl silhouette alignment, and baby sleep eyelids", () => {
+    const scarfPng = decodePng(HAT_ASSETS.scarf);
+    const bowPng = decodePng(HAT_ASSETS.bow);
+
+    // Prevent regression to a closed back-collar donut hoop above the front U-dip.
+    let backHoopPixels = 0;
+    for (let y = 0; y <= 26; y++) {
+      for (let x = 46; x <= 82; x++) {
+        if (alphaAt(scarfPng, x, y) > 128) backHoopPixels++;
+      }
+    }
+    expect(backHoopPixels, "hat-scarf.png must not have back-collar loop pixels above y=26").toBe(0);
+
+    // Visually verified forbidden eye/beak/mouth/tongue rects in 256x256 sprite space.
+    const faceZones: ReadonlyArray<{
+      species: PetSpecies;
+      stage: string;
+      pose: PetSpritePose;
+      zone: readonly [number, number, number, number];
+    }> = [
+      { species: "duck", stage: "duckling", pose: "idle", zone: [68, 108, 128, 137] },
+      { species: "duck", stage: "duckling", pose: "happy", zone: [86, 120, 148, 156] },
+      { species: "duck", stage: "young", pose: "idle", zone: [64, 80, 124, 118] },
+      { species: "duck", stage: "young", pose: "happy", zone: [72, 70, 136, 114] },
+      { species: "duck", stage: "teen", pose: "idle", zone: [52, 52, 118, 101] },
+      { species: "duck", stage: "teen", pose: "happy", zone: [68, 52, 138, 105] },
+      { species: "duck", stage: "adult", pose: "idle", zone: [46, 36, 118, 86] },
+      { species: "duck", stage: "adult", pose: "happy", zone: [72, 36, 140, 94] },
+
+      { species: "cat", stage: "baby", pose: "idle", zone: [74, 144, 138, 178] },
+      { species: "cat", stage: "baby", pose: "happy", zone: [82, 132, 146, 172] },
+      { species: "cat", stage: "grown", pose: "idle", zone: [68, 104, 138, 148] },
+      { species: "cat", stage: "grown", pose: "happy", zone: [76, 98, 148, 146] },
+      { species: "cat", stage: "grown", pose: "move", zone: [56, 110, 126, 152] },
+
+      { species: "bunny", stage: "baby", pose: "idle", zone: [78, 148, 142, 180] },
+      { species: "bunny", stage: "baby", pose: "happy", zone: [78, 152, 138, 184] },
+      { species: "bunny", stage: "grown", pose: "idle", zone: [82, 100, 146, 146] },
+      { species: "bunny", stage: "grown", pose: "happy", zone: [92, 96, 156, 146] },
+      { species: "bunny", stage: "grown", pose: "move", zone: [54, 116, 124, 162] },
+
+      { species: "frog", stage: "baby", pose: "idle", zone: [64, 122, 140, 168] },
+      { species: "frog", stage: "baby", pose: "happy", zone: [72, 116, 146, 160] },
+      { species: "frog", stage: "grown", pose: "idle", zone: [54, 86, 144, 144] },
+      { species: "frog", stage: "grown", pose: "happy", zone: [74, 78, 160, 140] },
+      { species: "frog", stage: "grown", pose: "move", zone: [54, 112, 138, 166] },
+
+      { species: "corgi", stage: "baby", pose: "idle", zone: [68, 142, 128, 180] },
+      { species: "corgi", stage: "baby", pose: "happy", zone: [72, 134, 132, 187] },
+      { species: "corgi", stage: "grown", pose: "idle", zone: [60, 110, 128, 156] },
+      { species: "corgi", stage: "grown", pose: "happy", zone: [70, 106, 138, 152] },
+      { species: "corgi", stage: "grown", pose: "move", zone: [52, 112, 122, 158] },
+    ];
+
+    for (const { species, stage, pose, zone } of faceZones) {
+      const [fx0, fy0, fx1, fy1] = zone;
+      const defaultCoat = SPECIES_CATALOG[species].coats[0]!;
+      const spritePng = decodePng(petSpritePath(species, defaultCoat, stage, pose));
+      const bodyBox = opaqueBbox(spritePng);
+      const bodyW = bodyBox.x1 - bodyBox.x0 + 1;
+
+      for (const [kind, png] of [
+        ["scarf", scarfPng],
+        ["bow", bowPng],
+      ] as const) {
+        const style = petHatStyle(species, stage, pose, kind)!;
+        const left = (parsePct(style.left) / 100) * 256;
+        const top = (parsePct(style.top) / 100) * 256;
+        const size = (parsePct(style.width) / 100) * 256;
+        const rw = Math.max(1, Math.round(size));
+        const rh = Math.max(1, Math.round(size));
+        const ox0 = Math.round(left);
+        const oy0 = Math.round(top);
+
+        let overlaps = 0;
+        let minX = rw;
+        let maxX = -1;
+        for (let y = 0; y < rh; y++) {
+          for (let x = 0; x < rw; x++) {
+            const sx = Math.min(png.width - 1, Math.floor((x * png.width) / rw));
+            const sy = Math.min(png.height - 1, Math.floor((y * png.height) / rh));
+            if (alphaAt(png, sx, sy) > 128) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              const px = ox0 + x;
+              const py = oy0 + y;
+              if (px >= fx0 && px <= fx1 && py >= fy0 && py <= fy1) {
+                overlaps++;
+              }
+            }
+          }
+        }
+        expect(overlaps, `${species}/${stage}/${pose}/${kind} overlaps face zone [${zone.join(",")}]`).toBe(0);
+
+        const placedW = maxX - minX + 1;
+        const ratio = placedW / bodyW;
+        if (kind === "scarf") {
+          expect(ratio, `${species}/${stage}/${pose} scarf width ratio`).toBeGreaterThanOrEqual(0.28);
+          expect(ratio, `${species}/${stage}/${pose} scarf width ratio`).toBeLessThanOrEqual(0.56);
+        } else {
+          expect(ratio, `${species}/${stage}/${pose} bow width ratio`).toBeGreaterThanOrEqual(0.12);
+          expect(ratio, `${species}/${stage}/${pose} bow width ratio`).toBeLessThanOrEqual(0.28);
+        }
+      }
+    }
+
+    // Verify bowl-half-right PNG & WebP exist and match bowl-empty silhouette bbox.
+    expect(assetExists("/assets/props/bowl-half-right.png")).toBe(true);
+    expect(assetExists("/assets/props/bowl-half-right.webp")).toBe(true);
+    expect(statSync(resolve(PUBLIC_DIR, "./assets/props/bowl-half-right.webp")).size).toBeGreaterThan(0);
+    const bowlEmpty = decodePng("/assets/props/bowl-empty.png");
+    const bowlRight = decodePng("/assets/props/bowl-half-right.png");
+    expect({ width: bowlRight.width, height: bowlRight.height }).toEqual({
+      width: bowlEmpty.width,
+      height: bowlEmpty.height,
+    });
+    expect(opaqueBbox(bowlRight)).toEqual(opaqueBbox(bowlEmpty));
+
+    // Verify sleeping baby eyelid overlays cover all companion species & coats, null for duck.
+    expect(companionBabySleepEyelids("duck", "butter")).toBeNull();
+    for (const species of PET_SPECIES) {
+      if (species === "duck") continue;
+      for (const coat of SPECIES_CATALOG[species].coats) {
+        const spec = companionBabySleepEyelids(species, coat);
+        expect(spec, `${species}/${coat} eyelid spec`).not.toBeNull();
+        for (const eye of [spec!.leftEye, spec!.rightEye]) {
+          expect(eye.cx - eye.rx).toBeGreaterThan(0);
+          expect(eye.cx + eye.rx).toBeLessThan(256);
+          expect(eye.cy - eye.ry).toBeGreaterThan(0);
+          expect(eye.cy + eye.ry).toBeLessThan(256);
+        }
+      }
+    }
   });
 
   it("keeps legacy duck helpers backwards-compatible", () => {

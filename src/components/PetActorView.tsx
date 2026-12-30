@@ -6,7 +6,9 @@ import type { PetStage } from "@/lib/game/progression";
 import type { Facing } from "./duck-ai";
 import { PixelImg } from "./pixel-ui";
 import {
+  HAT_FIT,
   anchorStyle,
+  companionBabySleepEyelids,
   duckSleepEyelids,
   hatKindFromAsset,
   petAnchorAt,
@@ -71,10 +73,15 @@ export interface PetActorViewProps {
   children?: ReactNode;
 }
 
+export interface ResolveWearablesOptions {
+  isNapping?: boolean;
+  isSwimming?: boolean;
+}
+
 /**
  * Resolves and orders equipped wearables for any pet actor:
  * neckwear (`scarf`, `bow`) always renders UNDER headwear, and neckwear hides
- * cleanly while `pose === "sleep"` so curled loaves never clip into rugs.
+ * cleanly while sleeping, napping, or swimming so curled/immersed sprites never clip.
  */
 export function resolveRenderableWearables(
   species: PetSpecies,
@@ -82,15 +89,18 @@ export function resolveRenderableWearables(
   pose: PetSpritePose,
   equippedHats: readonly PetWearableInput[] = [],
   hatching = false,
+  options: ResolveWearablesOptions = {},
 ): Array<{ id: string; assetPath: string; kind: HatKind; style: NonNullable<ReturnType<typeof petHatStyle>> }> {
   if (hatching || (species === "duck" && stage === "egg")) return [];
+  const hideNeckwear = pose === "sleep" || Boolean(options.isNapping) || Boolean(options.isSwimming);
   const parsed = equippedHats
     .map((item) => ({
       id: item.id,
       assetPath: item.assetPath,
       kind: item.kind ?? hatKindFromAsset(item.assetPath),
     }))
-    .filter((entry): entry is { id: string; assetPath: string; kind: HatKind } => entry.kind !== null);
+    .filter((entry): entry is { id: string; assetPath: string; kind: HatKind } => entry.kind !== null)
+    .filter((entry) => !(hideNeckwear && HAT_FIT[entry.kind].slot === "neck"));
 
   return sortWearablesForRender(parsed)
     .map((entry) => {
@@ -101,23 +111,26 @@ export function resolveRenderableWearables(
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 }
 
-function DuckSleepEyelids({ spec }: { spec: SleepEyelidSpec }) {
+function SleepEyelids({ spec }: { spec: SleepEyelidSpec }) {
   const pct = (v: number) => `${(v / 256) * 100}%`;
-  const eyeStyle = (e: { cx: number; cy: number; rx: number; ry: number }) => ({
+  const eyeStyle = (e: { cx: number; cy: number; rx: number; ry: number }, bg: string) => ({
     left: pct(e.cx - e.rx),
     top: pct(e.cy - e.ry),
     width: pct(e.rx * 2),
     height: pct(e.ry * 2),
+    backgroundColor: bg,
+    borderBottomColor: spec.lidColor,
   });
   return (
     <span aria-hidden="true" className="pointer-events-none absolute inset-0 block">
-      {[spec.leftEye, spec.rightEye].map((eye, idx) => (
-        <span
-          key={idx}
-          className="absolute rounded-[50%] border-b-[2px] border-ink"
-          style={{ ...eyeStyle(eye), backgroundColor: spec.featherColor }}
-        />
-      ))}
+      <span
+        className="absolute rounded-[50%] border-b-[2px] border-ink"
+        style={eyeStyle(spec.leftEye, spec.leftFeatherColor ?? spec.featherColor)}
+      />
+      <span
+        className="absolute rounded-[50%] border-b-[2px] border-ink"
+        style={eyeStyle(spec.rightEye, spec.featherColor)}
+      />
     </span>
   );
 }
@@ -195,16 +208,26 @@ export const PetActorView = memo(function PetActorView({
   const head = petHeadCenterPct(species, effectiveStage, pose);
   const spriteSrc = petSpritePath(species, coat, effectiveStage, pose, hatching);
 
-  // Duck uses eyelid overlays on its idle sprite; companions have native grown-sleep sprites.
+  // Duck and baby companions use eyelid overlays on idle sprites; grown companions have native sleep sprites.
   const sleepEyelids =
-    species === "duck" && !isEgg && !hatching && (sleepy || pose === "sleep") && pose !== "happy"
-      ? duckSleepEyelids(effectiveStage as PetStage)
+    !isEgg && !hatching && (sleepy || pose === "sleep") && pose !== "happy"
+      ? species === "duck"
+        ? duckSleepEyelids(effectiveStage as PetStage)
+        : effectiveStage === "baby"
+          ? companionBabySleepEyelids(species, coat)
+          : null
       : null;
 
-  const wearables = resolveRenderableWearables(species, effectiveStage, pose, equippedHats, hatching);
+  const wearables = resolveRenderableWearables(
+    species,
+    effectiveStage,
+    pose,
+    equippedHats,
+    hatching,
+    { isNapping, isSwimming },
+  );
   const label = ariaLabel ?? (isEgg ? "Tap or rub the egg" : `Pet ${name ?? species}`);
-  const immersionClip =
-    species === "duck" ? petImmersionClipPath(isSwimming, isNapping) : undefined;
+  const immersionClip = petImmersionClipPath(isSwimming, isNapping);
   const baseCoatFilter = duckCoatFilter(species, coat);
 
   return (
@@ -256,7 +279,7 @@ export const PetActorView = memo(function PetActorView({
             }`}
             style={{ WebkitTouchCallout: "none", filter: baseCoatFilter }}
           />
-          {sleepEyelids ? <DuckSleepEyelids spec={sleepEyelids} /> : null}
+          {sleepEyelids ? <SleepEyelids spec={sleepEyelids} /> : null}
           {wearables.map((w) => (
             <PixelImg
               key={w.id}

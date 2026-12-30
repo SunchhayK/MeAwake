@@ -11,15 +11,11 @@ import type {
 import { SPECIES_CATALOG } from "@/lib/pets";
 import { ROOMS, WINGS, effectivePlacement } from "@/lib/room-slots";
 import { apiRequest, errorMessage } from "./api-client";
+import { duckCoatFilter } from "./PetActorView";
+import { PetPortrait } from "./PetPortrait";
 import { ErrorNote, PixelButton } from "./pixel-ui";
 import { playTap } from "./sound-fx";
-import {
-  hatKindFromAsset,
-  petHatStyle,
-  petSpritePath,
-  sortWearablesForRender,
-  type HatKind,
-} from "./sprite-layout";
+import { HAT_FIT, hatKindFromAsset, petSpritePath } from "./sprite-layout";
 
 type ShopAction = "buy" | "equip" | "unequip";
 
@@ -75,12 +71,30 @@ export function ShopTab({
 
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ petId: string; itemKey: string } | null>(null);
   const stars = room.couple.starsBalance;
+
+  const previewItemKey =
+    preview && targetPet && preview.petId === targetPet.id ? preview.itemKey : null;
+  const previewItem = previewItemKey
+    ? (room.roomItems.find((i) => i.itemKey === previewItemKey && i.category === "hat") ?? null)
+    : null;
 
   const pickTargetPet = (petId: string) => {
     playTap();
     setLocalPetId(petId);
+    setPreview(null);
     onSelectPet?.(petId);
+  };
+
+  const togglePreview = (item: RoomItemDTO) => {
+    if (!targetPet || (targetPet.species === "duck" && targetPet.stage === "egg")) return;
+    playTap();
+    setPreview((prev) =>
+      prev && prev.petId === targetPet.id && prev.itemKey === item.itemKey
+        ? null
+        : { petId: targetPet.id, itemKey: item.itemKey },
+    );
   };
 
   const act = async (item: RoomItemDTO, action: ShopAction) => {
@@ -92,6 +106,7 @@ export function ShopTab({
           ? { itemKey: item.itemKey, action, petId: targetPet.id }
           : { itemKey: item.itemKey, action };
       const res = await apiRequest<MutationResponse>("/api/shop", "POST", body);
+      if (item.category === "hat") setPreview(null);
       onMutation(res);
     } catch (e) {
       if (!onAuthError(e)) setError(errorMessage(e));
@@ -160,6 +175,7 @@ export function ShopTab({
                           alt={short}
                           draggable={false}
                           className="pixelated h-7 w-7 shrink-0 rounded-[6px] bg-sage-mist"
+                          style={{ filter: duckCoatFilter(pet.species, pet.coat) }}
                         />
                         <span className="max-w-[66px] truncate text-[11px] font-extrabold text-ink">
                           {short}
@@ -168,7 +184,17 @@ export function ShopTab({
                     );
                   })}
                 </div>
-                {targetPet ? <TryOnPreviewCard pet={targetPet} items={room.roomItems} /> : null}
+                {targetPet ? (
+                  <TryOnPreviewCard
+                    pet={targetPet}
+                    items={room.roomItems}
+                    previewItem={previewItem}
+                    onClearPreview={() => {
+                      playTap();
+                      setPreview(null);
+                    }}
+                  />
+                ) : null}
               </>
             ) : null}
 
@@ -181,6 +207,8 @@ export function ShopTab({
                     targetPet={targetPet}
                     stars={stars}
                     pending={pending}
+                    isPreviewing={previewItemKey === item.itemKey}
+                    onTry={() => togglePreview(item)}
                     onAct={(a) => void act(item, a)}
                     onPlaceInRoom={
                       onStartDecorateForItem ? () => onStartDecorateForItem(item) : undefined
@@ -196,63 +224,90 @@ export function ShopTab({
   );
 }
 
-function TryOnPreviewCard({ pet, items }: { pet: PetDTO; items: RoomItemDTO[] }) {
+function slotForWearableItem(item: RoomItemDTO): "head" | "neck" {
+  if (item.slot === "neck") return "neck";
+  const kind = hatKindFromAsset(item.assetPath);
+  if (kind && HAT_FIT[kind].slot === "neck") return "neck";
+  return "head";
+}
+
+function TryOnPreviewCard({
+  pet,
+  items,
+  previewItem,
+  onClearPreview,
+}: {
+  pet: PetDTO;
+  items: RoomItemDTO[];
+  previewItem: RoomItemDTO | null;
+  onClearPreview: () => void;
+}) {
   const isEgg = pet.species === "duck" && pet.stage === "egg";
   const petName = petShortName(pet);
-  const wearKeys = [pet.equippedNeckKey, pet.equippedHeadKey].filter((k): k is string => Boolean(k));
-  const wearables = sortWearablesForRender(
-    wearKeys
-      .map((itemKey) => items.find((i) => i.itemKey === itemKey && i.unlocked && i.category === "hat"))
-      .filter((i): i is RoomItemDTO => Boolean(i))
-      .map((item) => ({ item, kind: hatKindFromAsset(item.assetPath) }))
-      .filter((entry): entry is { item: RoomItemDTO; kind: HatKind } => entry.kind !== null),
-  );
-  const wearingNames = wearables.map((w) => w.item.name);
+
+  let neckKey = pet.equippedNeckKey;
+  let headKey = pet.equippedHeadKey;
+  if (previewItem && !isEgg) {
+    if (slotForWearableItem(previewItem) === "neck") {
+      neckKey = previewItem.itemKey;
+    } else {
+      headKey = previewItem.itemKey;
+    }
+  }
+
+  const resolvedItems = [neckKey, headKey]
+    .filter((k): k is string => Boolean(k))
+    .map((itemKey) =>
+      items.find(
+        (i) =>
+          i.itemKey === itemKey &&
+          i.category === "hat" &&
+          (i.unlocked || previewItem?.itemKey === itemKey),
+      ),
+    )
+    .filter((i): i is RoomItemDTO => Boolean(i));
+
+  const wearables = resolvedItems.map((item) => ({ id: item.id, assetPath: item.assetPath }));
+  const wearingNames = resolvedItems.map((item) => item.name);
 
   return (
     <div
       data-shop-tryon="true"
       className="mb-3 flex items-center gap-3 overflow-visible rounded-[14px] border-2 border-ink bg-cream px-3 pt-4 pb-3 shadow-[0_2px_0_var(--color-ink)]"
     >
-      <div className="relative mt-2 aspect-square w-20 shrink-0 overflow-visible">
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,#EDF5E8_0%,#DCE8D8_58%,transparent_74%)]"
-        />
-        <img
-          src={petSpritePath(pet.species, pet.coat, pet.stage, "idle")}
-          alt={petName}
-          draggable={false}
-          className="pixelated relative h-full w-full"
-        />
-        {!isEgg
-          ? wearables.map(({ item, kind }) => {
-              const style = petHatStyle(pet.species, pet.stage, "idle", kind);
-              if (!style) return null;
-              return (
-                <img
-                  key={item.id}
-                  src={item.assetPath}
-                  alt=""
-                  draggable={false}
-                  className="pixelated pointer-events-none absolute aspect-square"
-                  style={style}
-                />
-              );
-            })
-          : null}
-      </div>
+      <PetPortrait
+        pet={pet}
+        pose="idle"
+        wearables={wearables}
+        alt={petName}
+        aura="soft"
+        className="mt-2 w-20 shrink-0"
+      />
       <div className="min-w-0 flex-1">
-        <p className="font-pixel text-[9.5px] tracking-wide text-ink/55 uppercase">
-          Try-On Preview
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <p className="font-pixel text-[9.5px] tracking-wide text-ink/55 uppercase">
+            {previewItem ? "Trying On" : "Try-On Preview"}
+          </p>
+          {previewItem ? (
+            <button
+              type="button"
+              onClick={onClearPreview}
+              data-shop-clear-preview="true"
+              className="rounded-full border-[1.5px] border-ink bg-[#FFFDF5] px-2 py-0.5 text-[10px] font-extrabold text-ink shadow-[0_1px_0_var(--color-ink)] active:translate-y-[1px] active:shadow-none hover:bg-butter"
+            >
+              Clear preview
+            </button>
+          ) : null}
+        </div>
         <p className="mt-0.5 truncate text-[13.5px] font-black text-ink">{petName}</p>
         <p className="mt-0.5 text-[11px] font-bold leading-snug text-ink/65">
           {isEgg
             ? "Hatch the egg first to try on hats and neckwear!"
-            : wearingNames.length > 0
-              ? `Wearing: ${wearingNames.join(" + ")}`
-              : "No hat or neckwear on right now."}
+            : previewItem
+              ? `Previewing: ${wearingNames.join(" + ")}`
+              : wearingNames.length > 0
+                ? `Wearing: ${wearingNames.join(" + ")}`
+                : "No hat or neckwear on right now."}
         </p>
       </div>
     </div>
@@ -265,6 +320,8 @@ function ShopCard({
   targetPet,
   stars,
   pending,
+  isPreviewing,
+  onTry,
   onAct,
   onPlaceInRoom,
 }: {
@@ -273,6 +330,8 @@ function ShopCard({
   targetPet: PetDTO | null;
   stars: number;
   pending: string | null;
+  isPreviewing?: boolean;
+  onTry?: () => void;
   onAct: (action: ShopAction) => void;
   onPlaceInRoom?: () => void;
 }) {
@@ -402,15 +461,33 @@ function ShopCard({
                 : "Unlocked"
               : `★ ${item.price}`}
       </p>
-      <PixelButton
-        tone={button.tone}
-        className="mt-auto w-full py-1.5 text-[11px]"
-        onClick={button.onClick}
-        disabled={button.disabled || anyBusy}
-        title={button.disabled && isHat && targetIsEgg ? "Hatch the egg first!" : undefined}
-      >
-        {busy ? "…" : button.label}
-      </PixelButton>
+      <div className="mt-auto flex w-full flex-col gap-1.5">
+        {isHat && onTry ? (
+          <button
+            type="button"
+            aria-pressed={Boolean(isPreviewing)}
+            disabled={targetIsEgg}
+            onClick={onTry}
+            data-shop-try-btn={item.itemKey}
+            className={`w-full rounded-[9px] border-[1.5px] border-ink py-1 text-[10.5px] font-extrabold transition active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-50 ${
+              isPreviewing
+                ? "bg-sage text-ink shadow-none"
+                : "bg-cream text-ink shadow-[0_1.5px_0_var(--color-ink)] hover:bg-[#FFF5D6]"
+            }`}
+          >
+            {isPreviewing ? "Trying" : "Try"}
+          </button>
+        ) : null}
+        <PixelButton
+          tone={button.tone}
+          className="w-full py-1.5 text-[11px]"
+          onClick={button.onClick}
+          disabled={button.disabled || anyBusy}
+          title={button.disabled && isHat && targetIsEgg ? "Hatch the egg first!" : undefined}
+        >
+          {busy ? "…" : button.label}
+        </PixelButton>
+      </div>
     </div>
   );
 }

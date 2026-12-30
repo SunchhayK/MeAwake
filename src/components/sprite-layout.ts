@@ -371,11 +371,15 @@ export function duckHitboxPct(stage: PetStage): HitboxPct {
   return DUCK_HITBOX[stage];
 }
 
-/** Exact closed-eyelid overlay coordinates (% of 256x256 idle sprite, beaks facing left). */
+/** Exact closed-eyelid overlay coordinates (inside 256x256 idle sprite, pets facing left). */
 export interface SleepEyelidSpec {
   leftEye: { cx: number; cy: number; rx: number; ry: number };
   rightEye: { cx: number; cy: number; rx: number; ry: number };
   featherColor: string;
+  /** Optional left-eye fill when coats are asymmetric (e.g. corgi cheek fur). */
+  leftFeatherColor?: string;
+  /** Optional closed-lid line color for dark coats. */
+  lidColor?: string;
 }
 
 const SLEEP_EYELIDS: Record<Exclude<PetStage, "egg">, SleepEyelidSpec> = {
@@ -404,6 +408,59 @@ const SLEEP_EYELIDS: Record<Exclude<PetStage, "egg">, SleepEyelidSpec> = {
 export function duckSleepEyelids(stage: PetStage): SleepEyelidSpec | null {
   if (stage === "egg") return null;
   return SLEEP_EYELIDS[stage];
+}
+
+const COMPANION_BABY_SLEEP_EYELIDS: Readonly<
+  Record<
+    CompanionSpecies,
+    {
+      leftEye: { cx: number; cy: number; rx: number; ry: number };
+      rightEye: { cx: number; cy: number; rx: number; ry: number };
+      colors: Readonly<Record<string, string>>;
+      leftColors?: Readonly<Record<string, string>>;
+      lidColors?: Readonly<Record<string, string>>;
+    }
+  >
+> = {
+  cat: {
+    leftEye: { cx: 85.5, cy: 155, rx: 9.5, ry: 10 },
+    rightEye: { cx: 128.5, cy: 156, rx: 10.5, ry: 10.5 },
+    colors: { ginger: "#EBAE6D", cream: "#F5E5C8", tuxedo: "#6E727D" },
+    lidColors: { tuxedo: "#2A2522" },
+  },
+  bunny: {
+    leftEye: { cx: 90.5, cy: 159.5, rx: 7.5, ry: 10.5 },
+    rightEye: { cx: 132, cy: 160.5, rx: 9, ry: 10.5 },
+    colors: { buttercream: "#FCE8C7", cinnamon: "#C9824C", snow: "#EFF4FB" },
+  },
+  frog: {
+    leftEye: { cx: 74.5, cy: 136.5, rx: 9.5, ry: 11.5 },
+    rightEye: { cx: 132.5, cy: 139.5, rx: 11, ry: 11 },
+    colors: { matcha: "#B8CE8B", mint: "#9DD8BF", golden: "#E5CD8C" },
+  },
+  corgi: {
+    leftEye: { cx: 78.5, cy: 159.5, rx: 8.5, ry: 9.5 },
+    rightEye: { cx: 116, cy: 161, rx: 8.5, ry: 9.5 },
+    colors: { pembroke: "#FDF3E1", tricolor: "#FCF8F0", toasted: "#FDF3E1" },
+    leftColors: { pembroke: "#ECB778", tricolor: "#6B707D", toasted: "#CB7448" },
+  },
+};
+
+export function companionBabySleepEyelids(
+  species: PetSpecies,
+  coat?: string | null,
+): SleepEyelidSpec | null {
+  if (species === "duck") return null;
+  const spec = COMPANION_BABY_SLEEP_EYELIDS[species];
+  const fallbackCoat = SPECIES_CATALOG[species].coats[0]!;
+  const safeCoat = coat && spec.colors[coat] ? coat : fallbackCoat;
+  return {
+    leftEye: spec.leftEye,
+    rightEye: spec.rightEye,
+    featherColor: spec.colors[safeCoat]!,
+    leftFeatherColor: spec.leftColors?.[safeCoat],
+    lidColor: spec.lidColors?.[safeCoat],
+  };
 }
 
 export function duckSizeForStage(stage: PetStage): number {
@@ -456,6 +513,10 @@ interface HeadMetrics {
   w: number;
   /** Where a scarf or bow should wrap. */
   neck: number;
+  /** Optional throat horizontal center when different from head center (e.g. 3/4-facing ducks & moving pets). */
+  neckCx?: number;
+  /** Optional neck width for sizing scarves snugly without overhanging body edges. */
+  neckW?: number;
 }
 
 /** Multi-pet rendered widths (% of 756px plane) so 2 pets per floor fit with zero crowding. */
@@ -516,53 +577,53 @@ const COMPANION_HITBOX: Readonly<Record<CompanionSpecies, Readonly<Record<Compan
 export const PET_HEADS = {
   duck: {
     duckling: {
-      idle: { cx: 112, top: 84, w: 76, neck: 144 },
-      happy: { cx: 124, top: 96, w: 76, neck: 152 },
+      idle: { cx: 108, top: 84, w: 74, neck: 151, neckCx: 116, neckW: 66 },
+      happy: { cx: 125, top: 96, w: 74, neck: 171, neckCx: 126, neckW: 72 },
     },
     young: {
-      idle: { cx: 104, top: 56, w: 80, neck: 122 },
-      happy: { cx: 114, top: 46, w: 80, neck: 116 },
+      idle: { cx: 106, top: 56, w: 78, neck: 134, neckCx: 110, neckW: 66 },
+      happy: { cx: 116, top: 46, w: 78, neck: 128, neckCx: 120, neckW: 68 },
     },
     teen: {
-      idle: { cx: 100, top: 34, w: 86, neck: 110 },
-      happy: { cx: 116, top: 34, w: 86, neck: 108 },
+      idle: { cx: 98, top: 32, w: 82, neck: 117, neckCx: 103, neckW: 70 },
+      happy: { cx: 119, top: 32, w: 82, neck: 120, neckCx: 122, neckW: 74 },
     },
     adult: {
-      idle: { cx: 92, top: 18, w: 90, neck: 102 },
-      happy: { cx: 122, top: 18, w: 90, neck: 102 },
+      idle: { cx: 98, top: 16, w: 88, neck: 106, neckCx: 108, neckW: 80 },
+      happy: { cx: 122, top: 16, w: 88, neck: 110, neckCx: 124, neckW: 82 },
     },
   } satisfies Record<Exclude<PetStage, "egg">, Record<DuckPose, HeadMetrics>>,
   cat: {
-    "baby-idle": { cx: 112, top: 116, w: 72, neck: 186 },
-    "baby-happy": { cx: 120, top: 106, w: 72, neck: 176 },
-    "grown-idle": { cx: 108, top: 76, w: 84, neck: 156 },
-    "grown-happy": { cx: 118, top: 70, w: 84, neck: 152 },
-    "grown-move": { cx: 98, top: 82, w: 82, neck: 154 },
+    "baby-idle": { cx: 110, top: 114, w: 72, neck: 194, neckCx: 108, neckW: 70 },
+    "baby-happy": { cx: 116, top: 104, w: 72, neck: 186, neckCx: 116, neckW: 70 },
+    "grown-idle": { cx: 106, top: 74, w: 84, neck: 164, neckCx: 106, neckW: 82 },
+    "grown-happy": { cx: 116, top: 68, w: 84, neck: 164, neckCx: 118, neckW: 82 },
+    "grown-move": { cx: 96, top: 80, w: 82, neck: 166, neckCx: 100, neckW: 78 },
     "grown-sleep": { cx: 94, top: 148, w: 76, neck: 214 },
   } satisfies Record<CompanionSpriteKey, HeadMetrics>,
   bunny: {
-    "baby-idle": { cx: 114, top: 114, w: 76, neck: 192 },
-    "baby-happy": { cx: 112, top: 120, w: 76, neck: 192 },
-    "grown-idle": { cx: 116, top: 62, w: 90, neck: 156 },
-    "grown-happy": { cx: 126, top: 58, w: 90, neck: 156 },
-    "grown-move": { cx: 92, top: 82, w: 82, neck: 168 },
+    "baby-idle": { cx: 110, top: 114, w: 74, neck: 196, neckCx: 108, neckW: 68 },
+    "baby-happy": { cx: 110, top: 120, w: 74, neck: 200, neckCx: 112, neckW: 66 },
+    "grown-idle": { cx: 116, top: 64, w: 88, neck: 162, neckCx: 116, neckW: 82 },
+    "grown-happy": { cx: 126, top: 60, w: 88, neck: 162, neckCx: 126, neckW: 82 },
+    "grown-move": { cx: 94, top: 82, w: 82, neck: 178, neckCx: 102, neckW: 74 },
     "grown-sleep": { cx: 98, top: 150, w: 82, neck: 224 },
   } satisfies Record<CompanionSpriteKey, HeadMetrics>,
   frog: {
-    "baby-idle": { cx: 108, top: 124, w: 76, neck: 182 },
-    "baby-happy": { cx: 116, top: 114, w: 76, neck: 174 },
-    "grown-idle": { cx: 104, top: 84, w: 92, neck: 150 },
-    "grown-happy": { cx: 120, top: 66, w: 94, neck: 146 },
-    "grown-move": { cx: 96, top: 108, w: 86, neck: 170 },
-    "grown-sleep": { cx: 104, top: 140, w: 90, neck: 212 },
+    "baby-idle": { cx: 106, top: 122, w: 76, neck: 192, neckCx: 106, neckW: 68 },
+    "baby-happy": { cx: 114, top: 114, w: 76, neck: 188, neckCx: 124, neckW: 60 },
+    "grown-idle": { cx: 104, top: 86, w: 92, neck: 164, neckCx: 108, neckW: 84 },
+    "grown-happy": { cx: 120, top: 70, w: 94, neck: 164, neckCx: 122, neckW: 84 },
+    "grown-move": { cx: 96, top: 108, w: 86, neck: 184, neckCx: 108, neckW: 76 },
+    "grown-sleep": { cx: 110, top: 144, w: 90, neck: 212 },
   } satisfies Record<CompanionSpriteKey, HeadMetrics>,
   corgi: {
-    "baby-idle": { cx: 112, top: 126, w: 70, neck: 190 },
-    "baby-happy": { cx: 114, top: 118, w: 72, neck: 184 },
-    "grown-idle": { cx: 104, top: 84, w: 82, neck: 164 },
-    "grown-happy": { cx: 114, top: 78, w: 82, neck: 160 },
-    "grown-move": { cx: 96, top: 84, w: 82, neck: 162 },
-    "grown-sleep": { cx: 96, top: 154, w: 76, neck: 216 },
+    "baby-idle": { cx: 108, top: 124, w: 70, neck: 196, neckCx: 100, neckW: 68 },
+    "baby-happy": { cx: 110, top: 116, w: 72, neck: 200, neckCx: 106, neckW: 68 },
+    "grown-idle": { cx: 102, top: 84, w: 82, neck: 170, neckCx: 102, neckW: 80 },
+    "grown-happy": { cx: 112, top: 78, w: 82, neck: 168, neckCx: 112, neckW: 78 },
+    "grown-move": { cx: 94, top: 86, w: 82, neck: 172, neckCx: 100, neckW: 78 },
+    "grown-sleep": { cx: 96, top: 152, w: 76, neck: 216 },
   } satisfies Record<CompanionSpriteKey, HeadMetrics>,
 } as const;
 
@@ -581,25 +642,25 @@ export interface HatFit {
 
 /** Visually verified wearable fit table (zero clipping, snug between ears). */
 export const HAT_FIT: Readonly<Record<HatKind, HatFit>> = {
-  sprout: { scale: 0.66, anchor: 0.8, sink: 0.04, dx: 0.0, slot: "head" },
+  sprout: { scale: 0.66, anchor: 0.74, sink: 0.05, dx: 0.0, slot: "head" },
   beanie: { scale: 0.96, anchor: 0.86, sink: 0.22, dx: 0.0, slot: "head" },
-  crown: { scale: 0.74, anchor: 0.8, sink: 0.05, dx: 0.0, slot: "head" },
-  beret: { scale: 0.94, anchor: 0.74, sink: 0.14, dx: 0.02, slot: "head" },
+  crown: { scale: 0.74, anchor: 0.73, sink: 0.06, dx: 0.0, slot: "head" },
+  beret: { scale: 0.94, anchor: 0.76, sink: 0.16, dx: 0.02, slot: "head" },
   flower_crown: { scale: 1.14, anchor: 0.68, sink: 0.14, dx: 0.0, slot: "head" },
-  chef: { scale: 0.9, anchor: 0.84, sink: 0.1, dx: 0.0, slot: "head" },
-  scarf: { scale: 1.04, anchor: 0.28, sink: 0.0, dx: 0.03, slot: "neck" },
-  bow: { scale: 0.62, anchor: 0.4, sink: 0.0, dx: 0.0, slot: "neck" },
+  chef: { scale: 0.9, anchor: 0.86, sink: 0.12, dx: 0.0, slot: "head" },
+  scarf: { scale: 1.0, anchor: 0.26, sink: 0.0, dx: 0.0, slot: "neck" },
+  bow: { scale: 0.6, anchor: 0.3, sink: 0.0, dx: 0.0, slot: "neck" },
 };
 
 /** Visually verified per-species cosmetic scale and neck offset multipliers. */
 export const SPECIES_COSMETIC_FIT: Readonly<
   Record<PetSpecies, { headScale: number; neckScale: number; neckDx: number }>
 > = {
-  duck: { headScale: 1.04, neckScale: 1.04, neckDx: 0.06 },
-  cat: { headScale: 0.88, neckScale: 0.9, neckDx: 0.02 },
-  bunny: { headScale: 0.94, neckScale: 0.94, neckDx: 0.02 },
-  frog: { headScale: 0.8, neckScale: 0.88, neckDx: 0.0 },
-  corgi: { headScale: 0.88, neckScale: 0.94, neckDx: 0.03 },
+  duck: { headScale: 1.04, neckScale: 1.0, neckDx: 0.0 },
+  cat: { headScale: 0.88, neckScale: 0.92, neckDx: 0.0 },
+  bunny: { headScale: 0.94, neckScale: 0.92, neckDx: 0.0 },
+  frog: { headScale: 0.8, neckScale: 0.9, neckDx: 0.0 },
+  corgi: { headScale: 0.88, neckScale: 0.92, neckDx: 0.0 },
 };
 
 const HAT_ASSET_TO_KIND: Readonly<Record<string, HatKind>> = {
@@ -676,8 +737,10 @@ export function petHatStyle(
   const dx = isNeck ? fit.dx + speciesFit.neckDx : fit.dx;
   const sink = species === "duck" && kind === "flower_crown" ? 0.22 : fit.sink;
 
-  const size = head.w * fit.scale * speciesScale;
-  const cx = head.cx + dx * head.w;
+  const baseW = isNeck ? (head.neckW ?? head.w) : head.w;
+  const baseCx = isNeck ? (head.neckCx ?? head.cx) : head.cx;
+  const size = baseW * fit.scale * speciesScale;
+  const cx = baseCx + dx * head.w;
   const top = isNeck
     ? head.neck - fit.anchor * size
     : head.top + sink * head.w - fit.anchor * size;
