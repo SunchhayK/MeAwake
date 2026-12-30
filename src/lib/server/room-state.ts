@@ -1175,6 +1175,8 @@ export async function buildRoomState(
       youFed: evaluation.youFed,
       partnerFed: evaluation.partnerFed,
       state: evaluation.bowl,
+      activeCycle: evaluation.activeCycle,
+      lastCompletedCycle: evaluation.state.lastStreakCycle,
     },
     petMood: evaluation.mood,
     countdown: chapter,
@@ -1515,7 +1517,10 @@ interface RecordActivityInput {
  * drops, quests, date-label timezone-safe bowl/streak evaluation, companion
  * growth, evolution, milestones, and revision bump.
  */
-async function recordActivity(tx: Tx, input: RecordActivityInput): Promise<ActionFeedback> {
+async function recordActivity(
+  tx: Tx,
+  input: RecordActivityInput,
+): Promise<{ feedback: ActionFeedback; bowlJustFilled: boolean }> {
   const { member, pair, house, housePets, type, now } = input;
   const starter = findStarterPet(housePets);
   const localCycle = memberCycleDate(member, now);
@@ -1570,7 +1575,7 @@ async function recordActivity(tx: Tx, input: RecordActivityInput): Promise<Actio
   const activeQuests = await loadActiveQuests(tx, house.id, localCycle, true);
   const questResult = applyQuestEvent(
     activeQuests,
-    { type, note: input.note, partnersFed: bowlEval.count },
+    { type, note: input.note, partnersFed: isFeedingActivity(type) ? bowlEval.count : undefined },
     now,
   );
   for (const [i, quest] of questResult.quests.entries()) {
@@ -1585,6 +1590,7 @@ async function recordActivity(tx: Tx, input: RecordActivityInput): Promise<Actio
 
   // Only completed pair bowls (when Partner 2 has joined) increment lifetimeFullBowls & companion growth.
   const completedCount = pair.partner ? bowlEval.newlyCompletedCycles.length : 0;
+  const bowlJustFilled = completedCount > 0;
   const nextLifetimeFullBowls = house.lifetimeFullBowls + completedCount;
   const unlockedHousewarming =
     house.soloStarted && !house.housewarmingUnlocked && completedCount > 0;
@@ -1688,14 +1694,17 @@ async function recordActivity(tx: Tx, input: RecordActivityInput): Promise<Actio
   }
 
   return {
-    expEarned: gain.expApplied,
-    starsEarned,
-    leveledUp,
-    newLevel: gain.level,
-    evolvedTo,
-    completedQuests,
-    ...(treatAwarded ? { treatAwarded } : {}),
-    message,
+    feedback: {
+      expEarned: gain.expApplied,
+      starsEarned,
+      leveledUp,
+      newLevel: gain.level,
+      evolvedTo,
+      completedQuests,
+      ...(treatAwarded ? { treatAwarded } : {}),
+      message,
+    },
+    bowlJustFilled,
   };
 }
 
@@ -1713,6 +1722,7 @@ export async function logActivity(
   const saved = input.type === "photo" && input.photoDataUrl ? await savePhoto(input.photoDataUrl) : null;
   let result: {
     feedback: ActionFeedback;
+    bowlJustFilled: boolean;
     otherSub: StoredPushSubscription | null;
     memberName: string;
   };
@@ -1720,7 +1730,7 @@ export async function logActivity(
     result = await getDb().transaction(async (tx) => {
       const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
       const housePets = await loadHousePets(tx, house.id, true);
-      const feedback = await recordActivity(tx, {
+      const { feedback, bowlJustFilled } = await recordActivity(tx, {
         member,
         pair,
         house,
@@ -1735,6 +1745,7 @@ export async function logActivity(
       const other = member.slug === "you" ? pair.partner : pair.you;
       return {
         feedback,
+        bowlJustFilled,
         otherSub: other?.pushSubscription ?? null,
         memberName: member.name,
       };
@@ -1763,15 +1774,14 @@ export async function logActivity(
 
   return await respond(memberId, result.feedback, now, {
     kind: input.type,
-    celebrate: (st) =>
-      (isFeedingActivity(input.type) && st.bowl.state === "full") || result.feedback.leveledUp,
+    celebrate: result.bowlJustFilled || result.feedback.leveledUp,
     summary: (st) => {
       const who = firstName(st.currentPartner.name);
       if (input.type === "photo") return `${who} dropped a photo! 📸`;
       if (input.type === "moment") return `${who} logged a shared moment! 🎬`;
       if (input.type === "checkin") {
         const noteBit = input.note ? `: “${input.note.slice(0, 56)}”` : "";
-        return st.bowl.state === "full"
+        return result.bowlJustFilled
           ? `${who} checked in${noteBit} · Bowl full! 🌾✨`
           : `${who} checked in${noteBit} 🌾`;
       }
@@ -1810,7 +1820,7 @@ export async function answerPrompt(
     };
     await tx.update(promptEntries).set({ answers }).where(eq(promptEntries.id, entry.id));
 
-    const result = await recordActivity(tx, {
+    const { feedback: result } = await recordActivity(tx, {
       member,
       pair,
       house,

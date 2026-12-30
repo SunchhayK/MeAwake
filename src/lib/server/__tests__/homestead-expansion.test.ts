@@ -1487,4 +1487,134 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     expect(creatorAfterAlex.currentPartner.fedToday).toBe(true);
     expect(creatorAfterAlex.bowl.state).toBe("full");
   });
+
+  it("exposes bowl cycles, blocks pet from completing full_bowl quest, and suppresses repeat full-bowl celebration", async () => {
+    const pair = await createPairHouse({
+      soloStart: true,
+      youTz: "America/Toronto",
+      partnerTz: "Asia/Phnom_Penh",
+    });
+    const realtime = await import("../realtime");
+    const publishSpy = vi.spyOn(realtime, "publishHouseUpdate");
+
+    try {
+      const dec27Pnh = new Date("2026-12-27T13:00:00Z"); // 20:00 ICT Dec 27, 08:00 EST Dec 27
+      const dec27Mtl = new Date("2026-12-28T01:00:00Z"); // 20:00 EST Dec 27, 08:00 ICT Dec 28
+
+      // Partner feeds Dec 27 -> bowl half (1/2), not yet full.
+      await room.logActivity(
+        pair.partner.id,
+        { type: "checkin", awakeStatus: "awake", mood: "happy", note: "PNH Dec 27", photoDataUrl: null },
+        dec27Pnh,
+      );
+
+      // Creator pets the duck before feeding -> must NOT advance or complete full_bowl quest.
+      const beforePet = await room.buildRoomState(pair.you.id, dec27Mtl);
+      expect(beforePet.bowl).toMatchObject({
+        youFed: false,
+        partnerFed: true,
+        state: "half",
+        activeCycle: "2026-12-27",
+        lastCompletedCycle: null,
+      });
+      const petRes = await room.logActivity(
+        pair.you.id,
+        { type: "pet", awakeStatus: null, mood: null, note: null, photoDataUrl: null },
+        dec27Mtl,
+      );
+      const fullBowlAfterPet = petRes.state.quests.find((q) => q.questKey === "full_bowl");
+      // Partner's earlier check-in legitimately moved full_bowl to 1; petting must not advance it.
+      expect(fullBowlAfterPet?.progress).toBe(1);
+      expect(fullBowlAfterPet?.completedAt).toBeNull();
+
+      // Even if full_bowl started at 0 while the bowl is already half/full, petting never moves it.
+      await db
+        .getDb()
+        .update(schema.quests)
+        .set({ progress: 0, completedAt: null })
+        .where(eq(schema.quests.id, fullBowlAfterPet!.id));
+      const petAtZero = await room.logActivity(
+        pair.you.id,
+        { type: "pet", awakeStatus: null, mood: null, note: null, photoDataUrl: null },
+        dec27Mtl,
+      );
+      expect(petAtZero.state.quests.find((q) => q.questKey === "full_bowl")).toMatchObject({
+        progress: 0,
+        completedAt: null,
+      });
+
+      // Creator feeds Dec 27 -> bowl transitions to full and celebrates once.
+      publishSpy.mockClear();
+      const fillRes = await room.logActivity(
+        pair.you.id,
+        { type: "checkin", awakeStatus: "awake", mood: "happy", note: "MTL Dec 27", photoDataUrl: null },
+        dec27Mtl,
+      );
+      expect(fillRes.state.bowl).toMatchObject({
+        youFed: true,
+        partnerFed: true,
+        state: "full",
+        activeCycle: "2026-12-27",
+        lastCompletedCycle: "2026-12-27",
+      });
+      expect(fillRes.state.quests.find((q) => q.questKey === "full_bowl")?.completedAt).not.toBeNull();
+      expect(publishSpy).toHaveBeenCalledTimes(1);
+      expect(publishSpy.mock.calls[0]?.[0]).toMatchObject({
+        celebrate: true,
+        summary: expect.stringContaining("Bowl full!"),
+      });
+
+      // Second check-in on already-full Dec 27 bowl -> no repeat celebrate or "Bowl full!" summary.
+      publishSpy.mockClear();
+      await room.logActivity(
+        pair.you.id,
+        { type: "checkin", awakeStatus: "awake", mood: "cozy", note: "Extra check-in", photoDataUrl: null },
+        new Date("2026-12-28T01:30:00Z"),
+      );
+      expect(publishSpy).toHaveBeenCalledTimes(1);
+      expect(publishSpy.mock.calls[0]?.[0]?.celebrate).toBeUndefined();
+      expect(publishSpy.mock.calls[0]?.[0]?.summary).not.toMatch(/Bowl full!/i);
+
+      // Ahead partner (Phnom Penh on Dec 28) immediately sees empty bowl for Dec 28
+      // while lastCompletedCycle remains Dec 27 so the UI can celebrate yesterday's bowl.
+      const pnhNextMorning = await room.buildRoomState(pair.partner.id, dec27Mtl);
+      expect(pnhNextMorning.bowl).toMatchObject({
+        youFed: false,
+        partnerFed: false,
+        state: "empty",
+        activeCycle: "2026-12-28",
+        lastCompletedCycle: "2026-12-27",
+      });
+      expect(pnhNextMorning.petMood).toBe("waiting");
+
+      // Petting on Dec 28 does not complete Dec 28's full_bowl quest either.
+      const pnhPet = await room.logActivity(
+        pair.partner.id,
+        { type: "pet", awakeStatus: null, mood: null, note: null, photoDataUrl: null },
+        dec27Mtl,
+      );
+      expect(pnhPet.state.quests.find((q) => q.questKey === "full_bowl")).toMatchObject({
+        progress: 0,
+        completedAt: null,
+      });
+
+      // Also verify petting while bowl is already full (2/2) cannot advance a fresh full_bowl quest.
+      await db
+        .getDb()
+        .update(schema.quests)
+        .set({ progress: 0, completedAt: null })
+        .where(eq(schema.quests.id, fullBowlAfterPet!.id));
+      const petWhileFull = await room.logActivity(
+        pair.you.id,
+        { type: "pet", awakeStatus: null, mood: null, note: null, photoDataUrl: null },
+        new Date("2026-12-28T01:45:00Z"),
+      );
+      expect(petWhileFull.state.quests.find((q) => q.questKey === "full_bowl")).toMatchObject({
+        progress: 0,
+        completedAt: null,
+      });
+    } finally {
+      publishSpy.mockRestore();
+    }
+  });
 });

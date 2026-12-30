@@ -275,7 +275,8 @@ describe("resolvePairBowlForViewer and evaluatePairBowlDates", () => {
       bowl: "full",
     });
 
-    // Leading partner (Phnom Penh, 08:00 AM Dec 19) also sees Dec 18 full until they feed Dec 19.
+    // Leading partner (Phnom Penh, 08:00 AM Dec 19) sees their fresh Dec 19 empty bowl
+    // immediately at 4:00 AM local so they are never blocked from feeding.
     const pnhMorning = resolvePairBowlForViewer({
       now: mtlEvening,
       viewerTz: PNH,
@@ -286,8 +287,10 @@ describe("resolvePairBowlForViewer and evaluatePairBowlDates", () => {
     expect(pnhMorning).toMatchObject({
       viewerCycle: "2026-12-19",
       partnerCycle: "2026-12-18",
-      activeCycle: "2026-12-18",
-      bowl: "full",
+      activeCycle: "2026-12-19",
+      viewerFed: false,
+      partnerFed: false,
+      bowl: "empty",
     });
 
     // Once Phnom Penh feeds Dec 19, activeCycle moves cleanly to Dec 19.
@@ -354,8 +357,10 @@ describe("resolvePairBowlForViewer and evaluatePairBowlDates", () => {
       partnerFedCycles: ["2026-12-17"],
       state,
     });
-    expect(waiting.activeCycle).toBe("2026-12-18");
-    expect(waiting.bowl).toBe("half");
+    expect(waiting.activeCycle).toBe("2026-12-19");
+    expect(waiting.bowl).toBe("empty");
+    expect(waiting.missedDays).toBe(0);
+    expect(waiting.mood).toBe("waiting");
     expect(waiting.streakBroken).toBe(false);
     expect(waiting.state.currentStreak).toBe(5);
 
@@ -369,6 +374,49 @@ describe("resolvePairBowlForViewer and evaluatePairBowlDates", () => {
     });
     expect(expired.streakBroken).toBe(true);
     expect(expired.state.currentStreak).toBe(0);
+  });
+
+  it("shows an empty bowl at 4:00 AM for the ahead partner while keeping lastStreakCycle for celebration and pet waiting", () => {
+    const state: StreakState = {
+      currentStreak: 5,
+      longestStreak: 5,
+      lastStreakCycle: "2026-12-18",
+      freezeTokens: 0,
+    };
+    const pnhAt4am = new Date("2026-12-18T21:00:00Z"); // 04:00 ICT Dec 19, 16:00 EST Dec 18
+    const afterRollover = evaluatePairBowlDates({
+      viewerCycle: getLocalCycleDate(pnhAt4am, PNH),
+      partnerCycle: getLocalCycleDate(pnhAt4am, MTL),
+      viewerFedCycles: ["2026-12-18"],
+      partnerFedCycles: ["2026-12-18"],
+      state,
+    });
+    expect(afterRollover).toMatchObject({
+      viewerCycle: "2026-12-19",
+      partnerCycle: "2026-12-18",
+      activeCycle: "2026-12-19",
+      viewerFed: false,
+      partnerFed: false,
+      bowl: "empty",
+      missedDays: 0,
+      mood: "waiting",
+      streakBroken: false,
+    });
+    expect(afterRollover.state.lastStreakCycle).toBe("2026-12-18");
+    expect(afterRollover.state.currentStreak).toBe(5);
+
+    // Even when neither partner has fed Dec 18 yet, missedDays stays 0 while partner's Dec 18 is open.
+    const openPartnerDay = evaluatePairBowlDates({
+      viewerCycle: "2026-12-19",
+      partnerCycle: "2026-12-18",
+      viewerFedCycles: ["2026-12-17"],
+      partnerFedCycles: ["2026-12-17"],
+      state: { ...state, lastStreakCycle: "2026-12-17" },
+    });
+    expect(openPartnerDay.activeCycle).toBe("2026-12-19");
+    expect(openPartnerDay.missedDays).toBe(0);
+    expect(openPartnerDay.mood).toBe("waiting");
+    expect(openPartnerDay.streakBroken).toBe(false);
   });
 
   function simulate30Days(
