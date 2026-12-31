@@ -48,6 +48,7 @@ export function PixelStyles() {
 @keyframes mw-waddle { 0%,100% { transform: translateY(0) rotate(0deg) } 25% { transform: translateY(-6%) rotate(-5deg) } 50% { transform: translateY(0) rotate(0deg) } 75% { transform: translateY(-6%) rotate(5deg) } }
 @keyframes mw-munch { 0%,100% { transform: translateY(0) rotate(0deg) } 35% { transform: translateY(3%) rotate(-9deg) scaleY(.94) } 65% { transform: translateY(-2%) rotate(2deg) scaleY(1.03) } }
 @keyframes mw-nap-breathe { 0%,100% { transform: translateY(15%) scale(0.92, 0.80) } 50% { transform: translateY(13%) scale(0.95, 0.84) } }
+@keyframes mw-floor-nap { 0%,100% { transform: scale(1, 0.98) } 50% { transform: scale(1.03, 1.01) } }
 @keyframes mw-dust { 0% { opacity: .85; transform: translate(-50%, -50%) scale(.7) } 100% { opacity: 0; transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% - 10px)) scale(1.6) } }
 @keyframes mw-ripple { 0% { opacity: .9; transform: translate(-50%, -50%) scale(.35) } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.9) } }
 @keyframes mw-snow { 0% { opacity: 0; transform: translate(0, 0) } 15% { opacity: .95 } 85% { opacity: .9 } 100% { opacity: 0; transform: translate(var(--dx, -12px), 110px) } }

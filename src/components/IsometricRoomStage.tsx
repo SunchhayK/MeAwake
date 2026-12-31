@@ -740,9 +740,7 @@ export function IsometricRoomStage({
   };
   const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
   const yesterdayBowlFilled = Boolean(
-    !mineFed &&
-      !otherFed &&
-      bowlExt.activeCycle &&
+    bowlExt.activeCycle &&
       bowlExt.lastCompletedCycle &&
       isoDateRe.test(bowlExt.activeCycle) &&
       isoDateRe.test(bowlExt.lastCompletedCycle) &&
@@ -2852,10 +2850,14 @@ export function IsometricRoomStage({
     if (petMood === "sleepy") return "*yawn* I missed you two...";
     if (petMood === "waiting") {
       if (!mineFed && otherFed) {
-        return `${otherFirstName} poured their half! Hold bowl to fill yours! 🥣`;
+        return yesterdayBowlFilled
+          ? `Yesterday's bowl filled! 🌟 ${otherFirstName} fed today — your turn 🥣`
+          : `${otherFirstName} poured their half! Hold bowl to fill yours! 🥣`;
       }
       if (mineFed && !otherFed) {
-        return `Half a bowl! Waiting for ${otherFirstName}'s half.`;
+        return yesterdayBowlFilled
+          ? `Yesterday's bowl filled! 🌟 Waiting for ${otherFirstName}'s half today.`
+          : `Half a bowl! Waiting for ${otherFirstName}'s half.`;
       }
       if (yesterdayBowlFilled) {
         return "Yesterday's bowl was filled! 🌟 Hold bowl to pour today's 🥣";
@@ -4108,9 +4110,11 @@ export function IsometricRoomStage({
               ? "animate-[mw-wobble_.7s_ease-in-out_1]"
               : isSwimming
                 ? "animate-[mw-swim-bob_2.4s_ease-in-out_infinite]"
-                : isNapping
+                : isInBed
                   ? "animate-[mw-nap-breathe_3.4s_ease-in-out_infinite]"
-                  : isEating
+                  : isNapping
+                    ? "animate-[mw-floor-nap_3.6s_ease-in-out_infinite]"
+                    : isEating
                     ? "animate-[mw-munch_.48s_ease-in-out_infinite]"
                     : isZooming
                       ? "animate-[mw-waddle_.2s_ease-in-out_infinite]"
@@ -4145,7 +4149,8 @@ export function IsometricRoomStage({
             isWalking={isWalking}
             isZooming={isZooming}
             isClimbing={isClimbing}
-            isNapping={isInBed}
+            isNapping={isNapping}
+            isInBed={isInBed}
             isSwimming={isSwimming}
             hopKey={hopKey}
             motionClassName={motionClass}
@@ -5359,7 +5364,9 @@ export function IsometricRoomStage({
                 data-yesterday-filled-pill="true"
                 className="rounded-full border border-ink/40 bg-butter/80 px-2 py-0.5 text-center text-[9.5px] font-extrabold leading-snug text-ink"
               >
-                Yesterday&apos;s bowl was filled! 🌟 Fresh bowl today
+                {!mineFed && !otherFed
+                  ? "Yesterday's bowl was filled! 🌟 Fresh bowl today"
+                  : "Yesterday's bowl was filled! 🌟"}
               </p>
             ) : null}
             <p className="rounded-[7px] border border-ink/25 bg-[#F4F7EF] px-2 py-1 text-[9.5px] font-bold leading-snug text-[#6B5D4F]">

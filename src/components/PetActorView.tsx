@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import type { PetSpecies } from "@/lib/pets";
 import type { PetStage } from "@/lib/game/progression";
 import type { Facing } from "./duck-ai";
@@ -56,6 +56,8 @@ export interface PetActorViewProps {
   isZooming?: boolean;
   isClimbing?: boolean;
   isNapping?: boolean;
+  /** True only when physically tucked inside the 1F straw bed basket (applies bed immersion clip). */
+  isInBed?: boolean;
   isSwimming?: boolean;
   hopKey?: number;
   motionClassName?: string;
@@ -178,6 +180,34 @@ export function duckCoatFilter(species: PetSpecies, coat?: string | null): strin
   return undefined;
 }
 
+const preloadedOverlayUrls = new Set<string>();
+
+function preloadFittedOverlays(
+  species: PetSpecies,
+  stage: string,
+  equippedHats: readonly PetWearableInput[],
+  hatching: boolean,
+): void {
+  if (typeof window === "undefined" || typeof window.Image === "undefined") return;
+  if (hatching || (species === "duck" && stage === "egg") || equippedHats.length === 0) return;
+  const poses: readonly PetSpritePose[] =
+    species === "duck" ? ["idle", "happy"] : ["idle", "happy", "move", "sleep"];
+  for (const item of equippedHats) {
+    const kind = item.kind ?? hatKindFromAsset(item.assetPath);
+    if (!kind) continue;
+    for (const poseOpt of poses) {
+      const pngPath = fittedWearablePath(species, stage, poseOpt, kind);
+      if (!pngPath) continue;
+      const webpPath = `${pngPath.slice(0, -4)}.webp`;
+      if (preloadedOverlayUrls.has(webpPath)) continue;
+      preloadedOverlayUrls.add(webpPath);
+      const img = new window.Image();
+      img.decoding = "async";
+      img.src = webpPath;
+    }
+  }
+}
+
 /**
  * Reusable pixel-art actor for any MeAwake pet (Duck, Cat, Bunny, Frog, Corgi).
  * Uses `overflow-visible` so tall hats sit cleanly above the 256x256 frame.
@@ -201,6 +231,7 @@ export const PetActorView = memo(function PetActorView({
   isZooming = false,
   isClimbing = false,
   isNapping = false,
+  isInBed,
   isSwimming = false,
   hopKey = 0,
   motionClassName = "",
@@ -221,6 +252,12 @@ export const PetActorView = memo(function PetActorView({
 }: PetActorViewProps) {
   const effectiveStage = hatching ? "egg" : stage;
   const isEgg = species === "duck" && effectiveStage === "egg";
+  const inBed = isInBed ?? isNapping;
+
+  useEffect(() => {
+    preloadFittedOverlays(species, effectiveStage, equippedHats, hatching);
+  }, [species, effectiveStage, equippedHats, hatching]);
+
   const anchor = petAnchorAt(species, effectiveStage, x, bottom);
   const hitbox = petHitboxPct(species, effectiveStage, pose);
   const hitboxLeftPct =
@@ -245,10 +282,10 @@ export const PetActorView = memo(function PetActorView({
     pose,
     equippedHats,
     hatching,
-    { isNapping, isSwimming },
+    { isNapping: isNapping || inBed, isSwimming },
   );
   const label = ariaLabel ?? (isEgg ? "Tap or rub the egg" : `Pet ${name ?? species}`);
-  const immersionClip = petImmersionClipPath(isSwimming, isNapping);
+  const immersionClip = petImmersionClipPath(isSwimming, inBed);
   const baseCoatFilter = duckCoatFilter(species, coat);
 
   return (
@@ -261,7 +298,7 @@ export const PetActorView = memo(function PetActorView({
       className="pointer-events-none absolute aspect-square overflow-visible transition-opacity duration-200"
       style={{ ...anchorStyle(anchor), zIndex }}
     >
-      {showShadow && !isNapping && !isSwimming ? (
+      {showShadow && !inBed && !isSwimming ? (
         <span
           aria-hidden="true"
           className="pointer-events-none absolute bottom-[1%] left-1/2 h-[9%] w-[52%] rounded-[50%] bg-ink/15 transition-transform duration-150"
@@ -275,7 +312,7 @@ export const PetActorView = memo(function PetActorView({
         key={`hop-${hopKey}-${hatching ? "h" : "n"}`}
         className={`pointer-events-none absolute inset-0 block origin-bottom overflow-visible ${motionClassName}`}
         style={
-          species === "duck" && isNapping
+          species === "duck" && inBed
             ? reducedMotion
               ? { transform: "translateY(15%) scale(0.92, 0.80)", clipPath: immersionClip }
               : { clipPath: immersionClip }

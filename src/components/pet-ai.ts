@@ -672,7 +672,7 @@ export function pickPairScene(
 
   candidates.push(
     { kind: "follow", actor, target, weight: 1.0 },
-    { kind: "nap_beside", actor, target, weight: napWeight },
+    ...(actor.species !== "duck" ? [{ kind: "nap_beside" as const, actor, target, weight: napWeight }] : []),
     { kind: "nose_boop", actor, target, weight: 1.1 },
     { kind: "share_snack", actor, target, weight: 1.0 },
     { kind: "startle_hop", actor, target, weight: 0.7 },

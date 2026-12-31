@@ -1520,7 +1520,7 @@ interface RecordActivityInput {
 async function recordActivity(
   tx: Tx,
   input: RecordActivityInput,
-): Promise<{ feedback: ActionFeedback; bowlJustFilled: boolean }> {
+): Promise<{ feedback: ActionFeedback; bowlJustFilled: boolean; completedCycle: CycleDate | null }> {
   const { member, pair, house, housePets, type, now } = input;
   const starter = findStarterPet(housePets);
   const localCycle = memberCycleDate(member, now);
@@ -1591,6 +1591,10 @@ async function recordActivity(
   // Only completed pair bowls (when Partner 2 has joined) increment lifetimeFullBowls & companion growth.
   const completedCount = pair.partner ? bowlEval.newlyCompletedCycles.length : 0;
   const bowlJustFilled = completedCount > 0;
+  const completedCycle =
+    completedCount > 0
+      ? (bowlEval.newlyCompletedCycles[bowlEval.newlyCompletedCycles.length - 1] ?? null)
+      : null;
   const nextLifetimeFullBowls = house.lifetimeFullBowls + completedCount;
   const unlockedHousewarming =
     house.soloStarted && !house.housewarmingUnlocked && completedCount > 0;
@@ -1705,7 +1709,20 @@ async function recordActivity(
       message,
     },
     bowlJustFilled,
+    completedCycle,
   };
+}
+
+function bowlFullSummarySuffix(
+  completedCycle: CycleDate | null,
+  otherMember: HouseMember | null,
+  now: Date,
+): string {
+  if (!completedCycle) return "";
+  if (otherMember && completedCycle < memberCycleDate(otherMember, now)) {
+    return " · Yesterday's bowl filled! 🌟";
+  }
+  return " · Bowl full! 🌾✨";
 }
 
 /** Validates and persists a photo to S3 (or local uploads in dev). */
@@ -1723,6 +1740,8 @@ export async function logActivity(
   let result: {
     feedback: ActionFeedback;
     bowlJustFilled: boolean;
+    completedCycle: CycleDate | null;
+    otherMember: HouseMember | null;
     otherSub: StoredPushSubscription | null;
     memberName: string;
   };
@@ -1730,7 +1749,7 @@ export async function logActivity(
     result = await getDb().transaction(async (tx) => {
       const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
       const housePets = await loadHousePets(tx, house.id, true);
-      const { feedback, bowlJustFilled } = await recordActivity(tx, {
+      const { feedback, bowlJustFilled, completedCycle } = await recordActivity(tx, {
         member,
         pair,
         house,
@@ -1746,6 +1765,8 @@ export async function logActivity(
       return {
         feedback,
         bowlJustFilled,
+        completedCycle,
+        otherMember: other ?? null,
         otherSub: other?.pushSubscription ?? null,
         memberName: member.name,
       };
@@ -1772,18 +1793,18 @@ export async function logActivity(
     void sendPartnerPush(result.otherSub, { title, body, url: "/" });
   }
 
+  const bowlSuffix = bowlFullSummarySuffix(result.completedCycle, result.otherMember, now);
+
   return await respond(memberId, result.feedback, now, {
     kind: input.type,
     celebrate: result.bowlJustFilled || result.feedback.leveledUp,
     summary: (st) => {
       const who = firstName(st.currentPartner.name);
-      if (input.type === "photo") return `${who} dropped a photo! 📸`;
-      if (input.type === "moment") return `${who} logged a shared moment! 🎬`;
+      if (input.type === "photo") return `${who} dropped a photo! 📸${bowlSuffix}`;
+      if (input.type === "moment") return `${who} logged a shared moment! 🎬${bowlSuffix}`;
       if (input.type === "checkin") {
         const noteBit = input.note ? `: “${input.note.slice(0, 56)}”` : "";
-        return result.bowlJustFilled
-          ? `${who} checked in${noteBit} · Bowl full! 🌾✨`
-          : `${who} checked in${noteBit} 🌾`;
+        return bowlSuffix ? `${who} checked in${noteBit}${bowlSuffix}` : `${who} checked in${noteBit} 🌾`;
       }
       return undefined;
     },
@@ -1795,56 +1816,64 @@ export async function answerPrompt(
   input: { cycleDate: CycleDate | null; text: string },
   now: Date = new Date(),
 ): Promise<MutationResponse> {
-  const { feedback, otherSub, memberName } = await getDb().transaction(async (tx) => {
-    const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
-    const housePets = await loadHousePets(tx, house.id, true);
-    const today = memberCycleDate(member, now);
-    const cycleDate = input.cycleDate ?? today;
-    if (cycleDate !== today && cycleDate !== addDays(today, -1)) {
-      throw badRequest("You can only answer today's prompt.");
-    }
+  const { feedback, bowlJustFilled, completedCycle, otherMember, otherSub, memberName } =
+    await getDb().transaction(async (tx) => {
+      const { member, pair, house } = await resolveMemberAndHouse(tx, memberId, true);
+      const housePets = await loadHousePets(tx, house.id, true);
+      const today = memberCycleDate(member, now);
+      const cycleDate = input.cycleDate ?? today;
+      if (cycleDate !== today && cycleDate !== addDays(today, -1)) {
+        throw badRequest("You can only answer today's prompt.");
+      }
 
-    await ensureDailyRows(tx, house, cycleDate);
-    const [entry] = await tx
-      .select()
-      .from(promptEntries)
-      .where(and(eq(promptEntries.houseId, house.id), eq(promptEntries.cycleDate, cycleDate)))
-      .limit(1)
-      .for("update");
-    if (!entry) throw notFound("That prompt doesn't exist.");
-    if (entry.answers[member.slug]) throw conflict("You already answered this prompt.");
+      await ensureDailyRows(tx, house, cycleDate);
+      const [entry] = await tx
+        .select()
+        .from(promptEntries)
+        .where(and(eq(promptEntries.houseId, house.id), eq(promptEntries.cycleDate, cycleDate)))
+        .limit(1)
+        .for("update");
+      if (!entry) throw notFound("That prompt doesn't exist.");
+      if (entry.answers[member.slug]) throw conflict("You already answered this prompt.");
 
-    const answers = {
-      ...entry.answers,
-      [member.slug]: { text: input.text, answeredAt: now.toISOString() },
-    };
-    await tx.update(promptEntries).set({ answers }).where(eq(promptEntries.id, entry.id));
+      const answers = {
+        ...entry.answers,
+        [member.slug]: { text: input.text, answeredAt: now.toISOString() },
+      };
+      await tx.update(promptEntries).set({ answers }).where(eq(promptEntries.id, entry.id));
 
-    const { feedback: result } = await recordActivity(tx, {
-      member,
-      pair,
-      house,
-      housePets,
-      type: "prompt",
-      mood: null,
-      note: null,
-      photoKey: null,
-      awakeStatus: null,
-      now,
+      const {
+        feedback: result,
+        bowlJustFilled: filled,
+        completedCycle: doneCycle,
+      } = await recordActivity(tx, {
+        member,
+        pair,
+        house,
+        housePets,
+        type: "prompt",
+        mood: null,
+        note: null,
+        photoKey: null,
+        awakeStatus: null,
+        now,
+      });
+      const other = member.slug === "you" ? pair.partner : pair.you;
+      const partnerAnswered = Boolean(answers[otherSlug(member.slug)]);
+      return {
+        feedback: {
+          ...result,
+          message: partnerAnswered
+            ? `${result.message} Your housemate's answer is unlocked!`
+            : `${result.message} Their answer will unlock once they reply.`,
+        },
+        bowlJustFilled: filled,
+        completedCycle: doneCycle,
+        otherMember: other ?? null,
+        otherSub: other?.pushSubscription ?? null,
+        memberName: member.name,
+      };
     });
-    const other = member.slug === "you" ? pair.partner : pair.you;
-    const partnerAnswered = Boolean(answers[otherSlug(member.slug)]);
-    return {
-      feedback: {
-        ...result,
-        message: partnerAnswered
-          ? `${result.message} Your housemate's answer is unlocked!`
-          : `${result.message} Their answer will unlock once they reply.`,
-      },
-      otherSub: other?.pushSubscription ?? null,
-      memberName: member.name,
-    };
-  });
 
   if (otherSub) {
     void sendPartnerPush(otherSub, {
@@ -1854,10 +1883,15 @@ export async function answerPrompt(
     });
   }
 
+  const bowlSuffix = bowlFullSummarySuffix(completedCycle, otherMember, now);
+
   return respond(memberId, feedback, now, {
     kind: "prompt",
-    celebrate: (st) => Boolean(st.todayPrompt?.partnerAnswer && st.todayPrompt?.yourAnswer),
-    summary: (st) => `${firstName(st.currentPartner.name)} answered today's prompt! 💌`,
+    celebrate: (st) =>
+      bowlJustFilled ||
+      feedback.leveledUp ||
+      Boolean(st.todayPrompt?.partnerAnswer && st.todayPrompt?.yourAnswer),
+    summary: (st) => `${firstName(st.currentPartner.name)} answered today's prompt! 💌${bowlSuffix}`,
   });
 }
 

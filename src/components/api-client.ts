@@ -14,18 +14,25 @@ export class ApiRequestError extends Error {
 
 type Method = "GET" | "POST" | "PATCH";
 
+const REQUEST_TIMEOUT_MS = 15_000;
+
 export async function apiRequest<T>(path: string, method: Method = "GET", body?: unknown): Promise<T> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
   let res: Response;
   try {
     res = await fetch(path, {
       method,
       cache: "no-store",
       credentials: "same-origin",
+      signal: controller?.signal,
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ApiRequestError(0, "Can't reach the room right now. Check your connection.");
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   const data: unknown = await res.json().catch(() => null);

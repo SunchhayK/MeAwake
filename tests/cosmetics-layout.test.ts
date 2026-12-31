@@ -631,6 +631,97 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
       height: "118.75%",
     });
 
+    // Helper: count enclosed transparent holes and connected opaque components on a 256x304 overlay.
+    const analyzeSolidMask = (png: DecodedPng): { holes: number; components: number } => {
+      const { width: w, height: h } = png;
+      const opaque = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        opaque[i] = png.rgba[i * 4 + 3]! > 128 ? 1 : 0;
+      }
+      // BFS exterior transparent pixels from border
+      const ext = new Uint8Array(w * h);
+      const q = new Int32Array(w * h);
+      let head = 0;
+      let tail = 0;
+      const pushExt = (idx: number) => {
+        if (!opaque[idx] && !ext[idx]) {
+          ext[idx] = 1;
+          q[tail++] = idx;
+        }
+      };
+      for (let x = 0; x < w; x++) {
+        pushExt(x);
+        pushExt((h - 1) * w + x);
+      }
+      for (let y = 0; y < h; y++) {
+        pushExt(y * w);
+        pushExt(y * w + (w - 1));
+      }
+      while (head < tail) {
+        const cur = q[head++]!;
+        const cx = cur % w;
+        const cy = (cur - cx) / w;
+        if (cx > 0) pushExt(cur - 1);
+        if (cx + 1 < w) pushExt(cur + 1);
+        if (cy > 0) pushExt(cur - w);
+        if (cy + 1 < h) pushExt(cur + w);
+      }
+      let holes = 0;
+      for (let i = 0; i < w * h; i++) {
+        if (!opaque[i] && !ext[i]) holes++;
+      }
+      // Count 4-connected opaque components
+      const seen = new Uint8Array(w * h);
+      let components = 0;
+      for (let i = 0; i < w * h; i++) {
+        if (!opaque[i] || seen[i]) continue;
+        components++;
+        let ch = 0;
+        let ct = 0;
+        seen[i] = 1;
+        q[ct++] = i;
+        while (ch < ct) {
+          const cur = q[ch++]!;
+          const cx = cur % w;
+          const cy = (cur - cx) / w;
+          const nbrs = [
+            cx > 0 ? cur - 1 : -1,
+            cx + 1 < w ? cur + 1 : -1,
+            cy > 0 ? cur - w : -1,
+            cy + 1 < h ? cur + w : -1,
+          ];
+          for (const n of nbrs) {
+            if (n >= 0 && opaque[n] && !seen[n]) {
+              seen[n] = 1;
+              q[ct++] = n;
+            }
+          }
+        }
+      }
+      return { holes, components };
+    };
+
+    // Unused grown-sleep neckwear files must NOT be shipped on disk.
+    for (const species of PET_SPECIES) {
+      if (species === "duck") continue;
+      for (const neckKind of ["scarf", "bow"] as const) {
+        expect(assetExists(`/assets/wearables/${species}/grown-sleep/${neckKind}.png`)).toBe(false);
+        expect(assetExists(`/assets/wearables/${species}/grown-sleep/${neckKind}.webp`)).toBe(false);
+      }
+    }
+
+    const baseCache = new Map<string, DecodedPng>();
+    const loadBase = (species: PetSpecies, stage: string, pose: PetSpritePose): DecodedPng => {
+      const coat = SPECIES_CATALOG[species].coats[0]!;
+      const p = petSpritePath(species, coat, stage, pose);
+      let cached = baseCache.get(p);
+      if (!cached) {
+        cached = decodePng(p);
+        baseCache.set(p, cached);
+      }
+      return cached;
+    };
+
     const checkedPaths = new Set<string>();
     for (const species of PET_SPECIES) {
       for (const stage of SPECIES_CATALOG[species].stages) {
@@ -659,6 +750,51 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
               const box = opaqueBbox(decoded);
               expect(box.x1, `${path} non-empty`).toBeGreaterThan(box.x0);
               expect(box.y1, `${path} non-empty`).toBeGreaterThan(box.y0);
+
+              // Solid headwear must have zero enclosed brim holes and a single intact component.
+              if (kind === "beanie" || kind === "beret" || kind === "chef" || kind === "crown") {
+                const { holes, components } = analyzeSolidMask(decoded);
+                expect(holes, `${path} enclosed transparent holes`).toBe(0);
+                expect(components, `${path} disconnected components`).toBe(1);
+              }
+
+              // Headwear (except narrow-stem sprout) must rest flush on the pet's head (no floating halo).
+              if (
+                kind === "beanie" ||
+                kind === "beret" ||
+                kind === "chef" ||
+                kind === "crown" ||
+                kind === "flower_crown"
+              ) {
+                const base = loadBase(species, stage, pose);
+                const c0 = box.x0 + Math.floor((box.x1 - box.x0) * 0.25);
+                const c1 = box.x1 - Math.floor((box.x1 - box.x0) * 0.25);
+                const gaps: number[] = [];
+                for (let x = c0; x <= c1; x++) {
+                  let hatBot = -1;
+                  for (let y = decoded.height - 1; y >= 0; y--) {
+                    if (alphaAt(decoded, x, y) > 128) {
+                      hatBot = y;
+                      break;
+                    }
+                  }
+                  let headTop = -1;
+                  for (let y = 0; y < base.height; y++) {
+                    if (alphaAt(base, x, y) > 128) {
+                      headTop = y + FITTED_WEARABLE_PAD_TOP;
+                      break;
+                    }
+                  }
+                  if (hatBot >= 0 && headTop >= 0) {
+                    gaps.push(headTop - hatBot);
+                  }
+                }
+                if (gaps.length > 0) {
+                  gaps.sort((a, b) => a - b);
+                  const medGap = gaps[Math.floor(gaps.length / 2)]!;
+                  expect(medGap, `${path} floating head gap`).toBeLessThanOrEqual(3);
+                }
+              }
             }
           }
         }
@@ -692,36 +828,64 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
     );
     expect(nappingDuck.map((w) => w.renderSrc)).toEqual(["/assets/wearables/duck/young-idle/chef.png"]);
 
-    // Verify duck/teen-happy/chef does not leak pixels down onto the duck's face/eyes.
+    // Verify duck/teen-happy/chef stays cleanly above the duck's eyes.
     const teenHappyChef = decodePng("/assets/wearables/duck/teen-happy/chef.png");
     const chefBox = opaqueBbox(teenHappyChef);
-    expect(chefBox.y1 - FITTED_WEARABLE_PAD_TOP).toBeLessThanOrEqual(78);
+    expect(chefBox.y1 - FITTED_WEARABLE_PAD_TOP).toBeLessThanOrEqual(72);
 
-    // Verify fitted neckwear clears sensitive lower face/mouth/tongue features on key poses.
-    const sensitiveMouthChecks: ReadonlyArray<{
-      path: string;
+    // Verify ALL 28 awake poses' fitted scarf & bow overlays clear core eye/beak/mouth/tongue rects.
+    const awakeCoreFaceRects: ReadonlyArray<{
+      species: PetSpecies;
+      stage: string;
+      pose: PetSpritePose;
       rect: readonly [number, number, number, number];
     }> = [
-      { path: "/assets/wearables/duck/duckling-idle/scarf.png", rect: [68, 108, 128, 134] },
-      { path: "/assets/wearables/duck/young-idle/scarf.png", rect: [64, 80, 124, 114] },
-      { path: "/assets/wearables/duck/teen-idle/scarf.png", rect: [52, 52, 118, 98] },
-      { path: "/assets/wearables/duck/adult-idle/scarf.png", rect: [46, 36, 118, 84] },
-      { path: "/assets/wearables/duck/duckling-happy/bow.png", rect: [86, 120, 148, 152] },
-      { path: "/assets/wearables/corgi/baby-happy/scarf.png", rect: [72, 134, 132, 184] },
-      { path: "/assets/wearables/corgi/baby-happy/bow.png", rect: [72, 134, 132, 184] },
-      { path: "/assets/wearables/bunny/grown-move/bow.png", rect: [54, 116, 124, 158] },
-      { path: "/assets/wearables/frog/grown-move/scarf.png", rect: [54, 112, 138, 162] },
+      { species: "duck", stage: "duckling", pose: "idle", rect: [68, 108, 128, 134] },
+      { species: "duck", stage: "duckling", pose: "happy", rect: [86, 120, 148, 152] },
+      { species: "duck", stage: "young", pose: "idle", rect: [64, 80, 124, 114] },
+      { species: "duck", stage: "young", pose: "happy", rect: [72, 70, 136, 110] },
+      { species: "duck", stage: "teen", pose: "idle", rect: [52, 52, 118, 98] },
+      { species: "duck", stage: "teen", pose: "happy", rect: [68, 52, 138, 102] },
+      { species: "duck", stage: "adult", pose: "idle", rect: [46, 36, 118, 84] },
+      { species: "duck", stage: "adult", pose: "happy", rect: [72, 36, 140, 86] },
+
+      { species: "cat", stage: "baby", pose: "idle", rect: [74, 144, 138, 175] },
+      { species: "cat", stage: "baby", pose: "happy", rect: [82, 132, 146, 168] },
+      { species: "cat", stage: "grown", pose: "idle", rect: [68, 104, 138, 144] },
+      { species: "cat", stage: "grown", pose: "happy", rect: [76, 98, 148, 143] },
+      { species: "cat", stage: "grown", pose: "move", rect: [56, 110, 126, 148] },
+
+      { species: "bunny", stage: "baby", pose: "idle", rect: [78, 148, 142, 177] },
+      { species: "bunny", stage: "baby", pose: "happy", rect: [78, 152, 138, 181] },
+      { species: "bunny", stage: "grown", pose: "idle", rect: [82, 100, 146, 143] },
+      { species: "bunny", stage: "grown", pose: "happy", rect: [92, 96, 156, 143] },
+      { species: "bunny", stage: "grown", pose: "move", rect: [54, 116, 124, 158] },
+
+      { species: "frog", stage: "baby", pose: "idle", rect: [64, 122, 140, 164] },
+      { species: "frog", stage: "baby", pose: "happy", rect: [72, 116, 146, 156] },
+      { species: "frog", stage: "grown", pose: "idle", rect: [54, 86, 144, 139] },
+      { species: "frog", stage: "grown", pose: "happy", rect: [74, 78, 160, 136] },
+      { species: "frog", stage: "grown", pose: "move", rect: [54, 112, 138, 162] },
+
+      { species: "corgi", stage: "baby", pose: "idle", rect: [68, 142, 128, 177] },
+      { species: "corgi", stage: "baby", pose: "happy", rect: [72, 134, 132, 184] },
+      { species: "corgi", stage: "grown", pose: "idle", rect: [60, 110, 128, 153] },
+      { species: "corgi", stage: "grown", pose: "happy", rect: [70, 106, 138, 149] },
+      { species: "corgi", stage: "grown", pose: "move", rect: [52, 112, 122, 155] },
     ];
-    for (const { path, rect } of sensitiveMouthChecks) {
+    for (const { species, stage, pose, rect } of awakeCoreFaceRects) {
       const [fx0, fy0, fx1, fy1] = rect;
-      const decoded = decodePng(path);
-      let hit = 0;
-      for (let y = fy0 + FITTED_WEARABLE_PAD_TOP; y <= fy1 + FITTED_WEARABLE_PAD_TOP; y++) {
-        for (let x = fx0; x <= fx1; x++) {
-          if (alphaAt(decoded, x, y) > 128) hit++;
+      for (const neckKind of ["scarf", "bow"] as const) {
+        const path = fittedWearablePath(species, stage, pose, neckKind)!;
+        const decoded = decodePng(path);
+        let hit = 0;
+        for (let y = fy0 + FITTED_WEARABLE_PAD_TOP; y <= fy1 + FITTED_WEARABLE_PAD_TOP; y++) {
+          for (let x = fx0; x <= fx1; x++) {
+            if (alphaAt(decoded, x, y) > 128) hit++;
+          }
         }
+        expect(hit, `fitted overlay ${path} overlapped core face rect [${rect.join(",")}]`).toBe(0);
       }
-      expect(hit, `fitted overlay ${path} leaked into face rect [${rect.join(",")}]`).toBe(0);
     }
   });
 

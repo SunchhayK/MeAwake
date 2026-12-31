@@ -498,6 +498,7 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
   let room: typeof import("../room-state");
   let sql: typeof import("drizzle-orm").sql;
   let eq: typeof import("drizzle-orm").eq;
+  let and: typeof import("drizzle-orm").and;
   let parseOnboardingBody: typeof import("../validation").parseOnboardingBody;
   let parseJoinInviteBody: typeof import("../validation").parseJoinInviteBody;
 
@@ -516,7 +517,7 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
     schema = await import("@/db/schema");
     onboarding = await import("../onboarding");
     room = await import("../room-state");
-    ({ sql, eq } = await import("drizzle-orm"));
+    ({ sql, eq, and } = await import("drizzle-orm"));
     ({ parseOnboardingBody, parseJoinInviteBody } = await import("../validation"));
   });
 
@@ -1559,12 +1560,14 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
       });
       expect(fillRes.state.quests.find((q) => q.questKey === "full_bowl")?.completedAt).not.toBeNull();
       expect(publishSpy).toHaveBeenCalledTimes(1);
+      // Recipient (Phnom Penh) is already on Dec 28 while Montreal just finished Dec 27's bowl,
+      // so the live summary clarifies "Yesterday's bowl filled!" instead of saying today's bowl is full.
       expect(publishSpy.mock.calls[0]?.[0]).toMatchObject({
         celebrate: true,
-        summary: expect.stringContaining("Bowl full!"),
+        summary: expect.stringContaining("Yesterday's bowl filled!"),
       });
 
-      // Second check-in on already-full Dec 27 bowl -> no repeat celebrate or "Bowl full!" summary.
+      // Second check-in on already-full Dec 27 bowl -> no repeat celebrate or bowl-full summary.
       publishSpy.mockClear();
       await room.logActivity(
         pair.you.id,
@@ -1573,7 +1576,37 @@ describe.skipIf(!TEST_DATABASE_URL)("multi-tenant homestead lifecycle (database)
       );
       expect(publishSpy).toHaveBeenCalledTimes(1);
       expect(publishSpy.mock.calls[0]?.[0]?.celebrate).toBeUndefined();
-      expect(publishSpy.mock.calls[0]?.[0]?.summary).not.toMatch(/Bowl full!/i);
+      expect(publishSpy.mock.calls[0]?.[0]?.summary).not.toMatch(/Bowl full!|Yesterday's bowl filled!/i);
+
+      // Answering today's prompt to complete a same-day bowl triggers celebrate + "Bowl full!" summary.
+      const dec29SameDay = new Date("2026-12-29T15:00:00Z"); // 10:00 AM Montreal & 10:00 PM Phnom Penh (both Dec 29)
+      await room.logActivity(
+        pair.you.id,
+        { type: "moment", awakeStatus: null, mood: null, note: "Shared call", photoDataUrl: null },
+        dec29SameDay,
+      );
+      publishSpy.mockClear();
+      await room.answerPrompt(
+        pair.partner.id,
+        { cycleDate: "2026-12-29", text: "Always coffee first!" },
+        dec29SameDay,
+      );
+      expect(publishSpy).toHaveBeenCalledTimes(1);
+      expect(publishSpy.mock.calls[0]?.[0]).toMatchObject({
+        celebrate: true,
+        summary: expect.stringContaining("Bowl full!"),
+      });
+
+      // Roll back Dec 29 activities so the Dec 28 rollover checks below keep their original setup.
+      await db
+        .getDb()
+        .delete(schema.activities)
+        .where(and(eq(schema.activities.houseId, pair.houseId), eq(schema.activities.localCycleDate, "2026-12-29")));
+      await db
+        .getDb()
+        .update(schema.houses)
+        .set({ lastStreakCycle: "2026-12-27" })
+        .where(eq(schema.houses.id, pair.houseId));
 
       // Ahead partner (Phnom Penh on Dec 28) immediately sees empty bowl for Dec 28
       // while lastCompletedCycle remains Dec 27 so the UI can celebrate yesterday's bowl.

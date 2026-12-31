@@ -632,4 +632,19 @@ describe("species profiles, separation, pair scenes & treat drag", () => {
       }),
     ).toBe(true);
   });
+
+  it("never schedules floor nap_beside with a duck as the napping actor", () => {
+    const pets = [
+      { id: "duck-1", species: "duck" as const, temperament: "sleepy" as const, room: "living" as const },
+      { id: "bunny-1", species: "bunny" as const, temperament: "sleepy" as const, room: "living" as const },
+    ];
+    for (let i = 0; i < 60; i++) {
+      let step = 0;
+      const seq = [i / 60, ((i * 7) % 60) / 60, ((i * 13) % 60) / 60];
+      const scene = pickPairScene(pets, () => seq[step++ % seq.length]!, "living");
+      if (scene?.kind === "nap_beside") {
+        expect(scene.actorId).not.toBe("duck-1");
+      }
+    }
+  });
 });
