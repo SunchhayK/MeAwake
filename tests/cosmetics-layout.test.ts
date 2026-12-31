@@ -758,6 +758,28 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
                 expect(components, `${path} disconnected components`).toBe(1);
               }
 
+              // Duck beanies must have an intact front brim (reject notch-opened brim holes that
+              // bypass enclosed-hole checks; normal arched brims score <= 74, broken ones score 300+).
+              if (species === "duck" && kind === "beanie") {
+                let colSpanGaps = 0;
+                for (let x = 0; x < decoded.width; x++) {
+                  let firstY = -1;
+                  let lastY = -1;
+                  for (let y = 0; y < decoded.height; y++) {
+                    if (alphaAt(decoded, x, y) > 128) {
+                      if (firstY < 0) firstY = y;
+                      lastY = y;
+                    }
+                  }
+                  if (firstY >= 0 && lastY > firstY) {
+                    for (let y = firstY + 1; y < lastY; y++) {
+                      if (alphaAt(decoded, x, y) <= 128) colSpanGaps++;
+                    }
+                  }
+                }
+                expect(colSpanGaps, `${path} brim column-span hole pixels`).toBeLessThanOrEqual(120);
+              }
+
               // Flower crowns must be a single intact garland with zero detached fragments.
               if (kind === "flower_crown") {
                 const { components } = analyzeSolidMask(decoded);
@@ -869,7 +891,9 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
     const chefBox = opaqueBbox(teenHappyChef);
     expect(chefBox.y1 - FITTED_WEARABLE_PAD_TOP).toBeLessThanOrEqual(72);
 
-    // Verify ALL 28 awake poses' fitted scarf & bow overlays clear core eye/beak/mouth/tongue rects.
+    // Verify ALL 28 awake poses' fitted scarf & bow overlays clear core eye/beak/mouth rects.
+    // Note: bunny/grown-{idle,happy} and frog/grown-{happy,move} rects tightly bound eyes/nose/mouth
+    // (above the lower chin/throat) so curved collars and full bow loops wrap naturally under the jaw.
     const awakeCoreFaceRects: ReadonlyArray<{
       species: PetSpecies;
       stage: string;
