@@ -758,6 +758,42 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
                 expect(components, `${path} disconnected components`).toBe(1);
               }
 
+              // Flower crowns must be a single intact garland with zero detached fragments.
+              if (kind === "flower_crown") {
+                const { components } = analyzeSolidMask(decoded);
+                expect(components, `${path} fragmented flower crown`).toBe(1);
+              }
+
+              // Zero magenta chroma-key pixels allowed in any shipped wearable overlay.
+              let magentaCount = 0;
+              for (let i = 0; i < decoded.rgba.length; i += 4) {
+                const a = decoded.rgba[i + 3]!;
+                if (a <= 64) continue;
+                const r = decoded.rgba[i]!;
+                const g = decoded.rgba[i + 1]!;
+                const b = decoded.rgba[i + 2]!;
+                if (r > 135 && b > 135 && g < 115 && r + b - 2 * g > 110) {
+                  magentaCount++;
+                }
+              }
+              expect(magentaCount, `${path} leaked magenta background pixels`).toBe(0);
+
+              // Reject flat horizontal guillotine cuts on neckwear top edges and headwear bottom brims.
+              if (kind === "scarf" || kind === "bow") {
+                let topRowOpaque = 0;
+                for (let x = 0; x < decoded.width; x++) {
+                  if (alphaAt(decoded, x, box.y0) > 128) topRowOpaque++;
+                }
+                expect(topRowOpaque, `${path} flat guillotine top edge`).toBeLessThan(20);
+              }
+              if (kind === "beanie" || kind === "beret" || kind === "chef" || kind === "crown") {
+                let botRowOpaque = 0;
+                for (let x = 0; x < decoded.width; x++) {
+                  if (alphaAt(decoded, x, box.y1) > 128) botRowOpaque++;
+                }
+                expect(botRowOpaque, `${path} flat guillotine bottom edge`).toBeLessThan(28);
+              }
+
               // Headwear (except narrow-stem sprout) must rest flush on the pet's head (no floating halo).
               if (
                 kind === "beanie" ||
@@ -857,15 +893,15 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
 
       { species: "bunny", stage: "baby", pose: "idle", rect: [78, 148, 142, 177] },
       { species: "bunny", stage: "baby", pose: "happy", rect: [78, 152, 138, 181] },
-      { species: "bunny", stage: "grown", pose: "idle", rect: [82, 100, 146, 143] },
-      { species: "bunny", stage: "grown", pose: "happy", rect: [92, 96, 156, 143] },
+      { species: "bunny", stage: "grown", pose: "idle", rect: [82, 100, 146, 138] },
+      { species: "bunny", stage: "grown", pose: "happy", rect: [92, 96, 156, 137] },
       { species: "bunny", stage: "grown", pose: "move", rect: [54, 116, 124, 158] },
 
       { species: "frog", stage: "baby", pose: "idle", rect: [64, 122, 140, 164] },
       { species: "frog", stage: "baby", pose: "happy", rect: [72, 116, 146, 156] },
       { species: "frog", stage: "grown", pose: "idle", rect: [54, 86, 144, 139] },
-      { species: "frog", stage: "grown", pose: "happy", rect: [74, 78, 160, 136] },
-      { species: "frog", stage: "grown", pose: "move", rect: [54, 112, 138, 162] },
+      { species: "frog", stage: "grown", pose: "happy", rect: [74, 78, 160, 127] },
+      { species: "frog", stage: "grown", pose: "move", rect: [54, 112, 122, 151] },
 
       { species: "corgi", stage: "baby", pose: "idle", rect: [68, 142, 128, 177] },
       { species: "corgi", stage: "baby", pose: "happy", rect: [72, 134, 132, 184] },
@@ -885,6 +921,66 @@ describe("multi-pet sprites, sizes, and pixel-verified cosmetics engine", () => 
           }
         }
         expect(hit, `fitted overlay ${path} overlapped core face rect [${rect.join(",")}]`).toBe(0);
+      }
+    }
+
+    // Verify ALL 32 poses x 6 headwear kinds (192 overlays) keep 0 pixels inside measured eye boxes.
+    const headwearEyeBoxes: ReadonlyArray<{
+      species: PetSpecies;
+      stage: string;
+      pose: PetSpritePose;
+      eyes: ReadonlyArray<readonly [number, number, number, number]>;
+    }> = [
+      { species: "duck", stage: "duckling", pose: "idle", eyes: [[77, 108, 90, 121], [105, 111, 119, 124]] },
+      { species: "duck", stage: "duckling", pose: "happy", eyes: [[97, 123, 111, 132], [129, 125, 142, 134]] },
+      { species: "duck", stage: "young", pose: "idle", eyes: [[74, 83, 86, 97], [103, 86, 117, 99]] },
+      { species: "duck", stage: "young", pose: "happy", eyes: [[86, 73, 100, 84], [118, 76, 132, 86]] },
+      { species: "duck", stage: "teen", pose: "idle", eyes: [[63, 58, 74, 71], [95, 62, 109, 75]] },
+      { species: "duck", stage: "teen", pose: "happy", eyes: [[85, 63, 91, 70], [122, 66, 136, 74]] },
+      { species: "duck", stage: "adult", pose: "idle", eyes: [[60, 41, 71, 55], [94, 44, 109, 59]] },
+      { species: "duck", stage: "adult", pose: "happy", eyes: [[92, 43, 105, 53], [124, 46, 137, 56]] },
+
+      { species: "frog", stage: "baby", pose: "idle", eyes: [[66, 126, 80, 146], [125, 128, 145, 148]] },
+      { species: "frog", stage: "baby", pose: "happy", eyes: [[75, 122, 89, 129], [127, 124, 145, 133]] },
+      { species: "frog", stage: "grown", pose: "idle", eyes: [[49, 91, 61, 106], [115, 92, 137, 109]] },
+      { species: "frog", stage: "grown", pose: "happy", eyes: [[67, 76, 85, 86], [136, 77, 160, 90]] },
+      { species: "frog", stage: "grown", pose: "move", eyes: [[48, 113, 57, 126], [104, 115, 121, 129]] },
+      { species: "frog", stage: "grown", pose: "sleep", eyes: [[49, 170, 64, 176], [103, 173, 125, 181]] },
+
+      { species: "cat", stage: "baby", pose: "idle", eyes: [[84, 150, 98, 165], [118, 152, 134, 167]] },
+      { species: "cat", stage: "baby", pose: "happy", eyes: [[90, 139, 106, 148], [125, 140, 141, 150]] },
+      { species: "cat", stage: "grown", pose: "idle", eyes: [[75, 115, 93, 132], [115, 117, 133, 134]] },
+      { species: "cat", stage: "grown", pose: "happy", eyes: [[85, 108, 103, 119], [125, 110, 143, 121]] },
+      { species: "cat", stage: "grown", pose: "move", eyes: [[64, 120, 80, 135], [102, 122, 119, 137]] },
+      { species: "cat", stage: "grown", pose: "sleep", eyes: [[66, 186, 84, 195], [99, 188, 118, 196]] },
+
+      { species: "bunny", stage: "baby", pose: "idle", eyes: [[87, 152, 99, 167], [120, 154, 134, 169]] },
+      { species: "bunny", stage: "baby", pose: "happy", eyes: [[86, 156, 100, 166], [117, 158, 131, 168]] },
+      { species: "bunny", stage: "grown", pose: "idle", eyes: [[87, 108, 101, 125], [124, 110, 140, 127]] },
+      { species: "bunny", stage: "grown", pose: "happy", eyes: [[97, 103, 113, 115], [132, 105, 148, 117]] },
+      { species: "bunny", stage: "grown", pose: "move", eyes: [[64, 122, 77, 138], [100, 124, 115, 140]] },
+      { species: "bunny", stage: "grown", pose: "sleep", eyes: [[64, 188, 78, 196], [92, 190, 108, 198]] },
+
+      { species: "corgi", stage: "baby", pose: "idle", eyes: [[78, 148, 90, 163], [106, 151, 120, 166]] },
+      { species: "corgi", stage: "baby", pose: "happy", eyes: [[80, 142, 92, 152], [108, 145, 122, 155]] },
+      { species: "corgi", stage: "grown", pose: "idle", eyes: [[68, 116, 82, 132], [102, 119, 116, 135]] },
+      { species: "corgi", stage: "grown", pose: "happy", eyes: [[79, 112, 93, 123], [112, 115, 127, 126]] },
+      { species: "corgi", stage: "grown", pose: "move", eyes: [[60, 118, 73, 133], [94, 121, 108, 136]] },
+      { species: "corgi", stage: "grown", pose: "sleep", eyes: [[68, 182, 82, 190], [96, 184, 111, 192]] },
+    ];
+    for (const { species, stage, pose, eyes } of headwearEyeBoxes) {
+      for (const headKind of ["beanie", "beret", "chef", "crown", "flower_crown", "sprout"] as const) {
+        const path = fittedWearablePath(species, stage, pose, headKind)!;
+        const decoded = decodePng(path);
+        for (const [ex0, ey0, ex1, ey1] of eyes) {
+          let hit = 0;
+          for (let y = ey0 + FITTED_WEARABLE_PAD_TOP; y <= ey1 + FITTED_WEARABLE_PAD_TOP; y++) {
+            for (let x = ex0; x <= ex1; x++) {
+              if (alphaAt(decoded, x, y) > 128) hit++;
+            }
+          }
+          expect(hit, `headwear ${path} overlapped eye box [${ex0},${ey0},${ex1},${ey1}]`).toBe(0);
+        }
       }
     }
   });

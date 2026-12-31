@@ -15,10 +15,30 @@ export class ApiRequestError extends Error {
 type Method = "GET" | "POST" | "PATCH";
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const PHOTO_REQUEST_TIMEOUT_MS = 60_000;
+const LARGE_PAYLOAD_BYTES = 16_384;
 
-export async function apiRequest<T>(path: string, method: Method = "GET", body?: unknown): Promise<T> {
+function resolveTimeoutMs(serializedBody: string | undefined, overrideMs?: number): number {
+  if (typeof overrideMs === "number" && overrideMs > 0) return overrideMs;
+  if (
+    serializedBody &&
+    (serializedBody.length >= LARGE_PAYLOAD_BYTES || serializedBody.includes('"photoDataUrl"'))
+  ) {
+    return PHOTO_REQUEST_TIMEOUT_MS;
+  }
+  return REQUEST_TIMEOUT_MS;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  method: Method = "GET",
+  body?: unknown,
+  options?: { timeoutMs?: number },
+): Promise<T> {
+  const serialized = body === undefined ? undefined : JSON.stringify(body);
+  const timeoutMs = resolveTimeoutMs(serialized, options?.timeoutMs);
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let res: Response;
   try {
     res = await fetch(path, {
@@ -26,8 +46,8 @@ export async function apiRequest<T>(path: string, method: Method = "GET", body?:
       cache: "no-store",
       credentials: "same-origin",
       signal: controller?.signal,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: serialized === undefined ? undefined : { "Content-Type": "application/json" },
+      body: serialized,
     });
   } catch {
     throw new ApiRequestError(0, "Can't reach the room right now. Check your connection.");
